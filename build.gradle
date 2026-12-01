@@ -1,0 +1,68 @@
+plugins {
+    id 'fabric-loom' version '1.6-SNAPSHOT'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+/* ── 本地依赖：BBS / Iris 的 jar 不随仓库分发 ──────────────────────
+   优先级：local.properties（gitignore）> 环境变量 BBS_JAR / IRIS_JAR */
+def localProps = new Properties()
+def localFile = file('local.properties')
+
+if (localFile.exists()) {
+    localFile.withInputStream { localProps.load(it) }
+}
+
+def bbsJar = localProps.getProperty('bbs_jar') ?: System.getenv('BBS_JAR')
+def irisJar = localProps.getProperty('iris_jar') ?: System.getenv('IRIS_JAR')
+
+if (!bbsJar || !irisJar) {
+    throw new GradleException("""
+        缺少本地依赖路径。
+        把 local.properties.example 复制成 local.properties，填上：
+            bbs_jar=.../mods/bbs-2.7-1.20.1.jar
+            iris_jar=.../mods/iris-1.7.6+mc1.20.1.jar
+        或者设置环境变量 BBS_JAR / IRIS_JAR。
+    """.stripIndent())
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+
+    // BBS: Fabric mod jar, Loom remaps it to this project's mappings
+    modCompileOnly files(bbsJar)
+
+    // Iris: compile-only (we only touch non-Minecraft classes for the mixin)
+    compileOnly files(irisJar)
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+    options.encoding = 'UTF-8'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}

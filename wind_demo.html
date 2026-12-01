@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>风球回落曲线：v30 指数×紧凑窗 vs v28 smoothstep</title>
+<style>
+  body{margin:0;background:#10141a;color:#dbe4f0;font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1000px;margin:0 auto;padding:18px}
+  h1{font-size:16px;margin:0 0 6px;font-weight:600}
+  .sub{color:#8b9bb0;margin:0 0 14px}
+  canvas{display:block;width:100%;background:#0d1117;border:1px solid #2b3543;border-radius:8px}
+  .panel{background:#171d26;border:1px solid #2b3543;border-radius:8px;padding:12px 14px;margin-top:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 16px}
+  label{display:block;color:#8b9bb0;font-size:12px;margin-bottom:2px}
+  label b{color:#dbe4f0}
+  input[type=range]{width:100%;accent-color:#6fd3a1}
+  .legend{display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;color:#8b9bb0;font-size:12px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+  table{border-collapse:collapse;margin-top:10px;font-size:12.5px}
+  td,th{border:1px solid #2b3543;padding:5px 9px}
+  th{background:#131a23;color:#8b9bb0;font-weight:500}
+  .note{color:#8b9bb0;font-size:12.5px;margin-top:10px}
+  code{color:#b9e7cd;background:#12211a;padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>回落曲线：v30 指数×紧凑窗（先快后慢、且严格归零） vs v28 smoothstep（钉住峰值）</h1>
+  <p class="sub">横轴＝球面离开那株草之后过去的时间，纵轴＝还剩多少推力。两者取同样的 τ（掉到 5% 的时间）作对比。</p>
+
+  <div class="panel">
+    <div class="grid">
+      <div><label>τ（掉到 5% 的时间）：<b id="v-tau">0.35</b> s</label><input type="range" id="tau" min="0.1" max="1.2" step="0.05" value="0.35"></div>
+      <div><label>波前速度：<b id="v-spd">4.0</b> 格/秒</label><input type="range" id="spd" min="0.5" max="16" step="0.5" value="4"></div>
+      <div><label>球半径 R：<b id="v-r">3.0</b> 格</label><input type="range" id="r" min="1" max="8" step="0.5" value="3"></div>
+      <div><label>强度 strength：<b id="v-s">1.0</b></label><input type="range" id="s" min="0.2" max="8" step="0.1" value="1"></div>
+    </div>
+  </div>
+
+  <div class="panel" style="padding:8px">
+    <canvas id="curve" width="1000" height="330"></canvas>
+    <div class="legend">
+      <span><i class="dot" style="background:#6fd3a1"></i>v30 指数×紧凑窗（当前）</span>
+      <span><i class="dot" style="background:#ff7a6b"></i>v28 smoothstep（峰值钉住）</span>
+      <span><i class="dot" style="background:#62b0ff"></i>当前时刻</span>
+    </div>
+  </div>
+
+  <div class="panel" style="padding:8px">
+    <canvas id="field" width="1000" height="230"></canvas>
+    <div class="legend"><span>草的真实姿态（同一套参数，球从右向左掠过；看离开后是"立刻松"还是"钉着不动"）</span></div>
+  </div>
+
+  <div class="panel">
+    <table>
+      <tr><th>u（相对 L）</th><th>v28 1-smoothstep</th><th>v30 指数×窗（当前）</th><th>v29 纯指数</th></tr>
+      <tbody id="tbl"></tbody>
+    </table>
+    <p class="note">v28 在峰值处导数为 0 → 离开后还长时间贴在最大值（10% 时仍有 97%），中段才掉，不符合直觉；<br>
+      v30 在离开瞬间梯度最大，之后越来越缓（<b>先快后慢</b>），并且 <b>u≥1 处严格为 0</b> —— 草完全恢复原样；<br>
+      v29 的纯指数尾巴无限长，远处永远留一点残余（10% 处 0.74、100% 处仍有 0.05）—— 这就是"不会恢复原样"的原因。<br>
+      对应 shader：<code>float L = clamp(spd*GW_TAU/r, shell, 1.0); float u = abs(dd)/L; float band = exp(-3.0*u) * max(0.0, 1.0 - u*u);</code></p>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+var P={tau:0.35,spd:4,r:3,strength:1};
+var cv=document.getElementById("curve"),cx=cv.getContext("2d");
+var fv=document.getElementById("field"),fx=fv.getContext("2d");
+var CW=cv.width,CH=cv.height,FW=fv.width,FH=fv.height;
+var t=0,last=0;
+
+function clamp(v,a,b){return v<a?a:(v>b?b:v);}
+function ss(x){x=clamp(x,0,1);return x*x*(3-2*x);}
+function v30(u){return Math.exp(-3*u)*Math.max(0,1-u*u);}   /* 指数 × 紧凑窗：u>=1 严格为 0 */
+function v29(u){return Math.exp(-3*u);}                     /* 纯指数：尾巴无限长 */
+function v28(u){return 1-ss(u);}                            /* smoothstep：峰值处钉住 */
+
+function halfWidth(){                       /* L（以 R 为单位） */
+  return clamp(P.spd*P.tau/Math.max(P.r,0.01),0.3,1.0);
+}
+function amp(b){                            /* 软膝幅度 */
+  var mag=0.5*P.strength*b;
+  return 1.6*mag/(1.6+Math.max(mag,0));
+}
+
+function drawCurve(){
+  cx.clearRect(0,0,CW,CH);
+  cx.fillStyle="#0d1117";cx.fillRect(0,0,CW,CH);
+  var pad=44,x0=pad,x1=CW-16,y0=16,y1=CH-34;
+  cx.strokeStyle="#1e2833";cx.beginPath();
+  cx.moveTo(x0,y0);cx.lineTo(x0,y1);cx.lineTo(x1,y1);cx.stroke();
+
+  var dur=P.tau*1.15;                       /* 画到 1.15τ */
+  var X=function(tt){return x0+tt/dur*(x1-x0);};
+  var Y=function(v){return y1-v*(y1-y0);};
+
+  /* 网格 */
+  cx.strokeStyle="#151d26";cx.lineWidth=1;
+  for(var i=1;i<=4;i++){var yy=Y(i/4);cx.beginPath();cx.moveTo(x0,yy);cx.lineTo(x1,yy);cx.stroke();}
+  for(var k=1;k<=4;k++){var tt=P.tau*k/4;cx.beginPath();cx.moveTo(X(tt),y0);cx.lineTo(X(tt),y1);cx.stroke();}
+
+  function plot(fn,color,w){
+    cx.strokeStyle=color;cx.lineWidth=w;cx.beginPath();
+    for(var i=0;i<=240;i++){
+      var tt=dur*i/240,u=tt/P.tau;
+      var px=X(tt),py=Y(fn(u));
+      if(i===0){cx.moveTo(px,py);}else{cx.lineTo(px,py);}
+    }
+    cx.stroke();
+  }
+  plot(v28,"rgba(255,122,107,0.95)",2);
+  plot(v30,"#6fd3a1",2.4);
+
+  /* 当前时刻 */
+  var u=(t%2.0)/P.tau;
+  if(u<=dur/P.tau){
+    var px=X(u*P.tau);
+    cx.strokeStyle="rgba(98,176,255,0.8)";cx.lineWidth=1.2;
+    cx.beginPath();cx.moveTo(px,y0);cx.lineTo(px,y1);cx.stroke();
+    cx.fillStyle="#62b0ff";
+    cx.beginPath();cx.arc(px,Y(v30(u)),3.5,0,6.28);cx.fill();
+    cx.fillStyle="#ff7a6b";cx.beginPath();cx.arc(px,Y(v28(u)),3.5,0,6.28);cx.fill();
+  }
+
+  cx.fillStyle="#8b9bb0";cx.font="12px 'Segoe UI','Microsoft YaHei'";
+  cx.fillText("剩余推力",6,Y(1)-4);
+  cx.fillText("0",18,y1+14);
+  cx.fillText("时间 →",x1-46,y1+22);
+  cx.fillText("τ = "+P.tau.toFixed(2)+"s   L = "+halfWidth().toFixed(2)+"×R",x0+8,y0+14);
+  for(var k2=1;k2<=4;k2++){cx.fillText((P.tau*k2/4).toFixed(2)+"s",X(P.tau*k2/4)-12,y1+16);}
+}
+
+var blades=[],BL=52,GROUND=FH-34,SPEED=4;
+function buildBlades(){
+  blades=[];
+  for(var i=0;i<40;i++){
+    blades.push({x:20+i*(FW-40)/40+(Math.random()-0.5)*4,h:22+Math.random()*30,ph:Math.random()*6.28});
+  }
+}
+var sx=0;
+function drawField(dt){
+  t+=dt;
+  sx-=SPEED*BL*dt;
+  var Rpx=P.r*BL;
+  if(sx<-Rpx-120){sx=FW+Rpx+60;}
+
+  fx.clearRect(0,0,FW,FH);
+  fx.fillStyle="#0d1117";fx.fillRect(0,0,FW,FH);
+  fx.fillStyle="#1a2430";fx.fillRect(0,GROUND,FW,FH-GROUND);
+
+  var cy=GROUND-18;
+  var L=halfWidth();
+  /* 环（指数宽度示意） */
+  fx.strokeStyle="rgba(98,176,255,0.20)";fx.lineWidth=Rpx*L*2*0.6;
+  fx.beginPath();fx.arc(sx,cy,Rpx,0,6.28);fx.stroke();
+  fx.strokeStyle="rgba(98,176,255,0.7)";fx.lineWidth=1.4;
+  fx.beginPath();fx.arc(sx,cy,Rpx,0,6.28);fx.stroke();
+
+  for(var i=0;i<blades.length;i++){
+    var b=blades[i];
+    var dx=b.x-sx,dy=GROUND-b.h*0.6-cy;
+    var dist=Math.sqrt(dx*dx+dy*dy);
+    var dd=dist/Rpx-1;
+    var un=Math.abs(dd)/L;var band=Math.exp(-3*un)*Math.max(0,1-un*un);
+    var push=amp(band)*(dx>0?1:-1);
+    var amb=0.06*Math.sin(t*2.0+b.ph)+0.18;
+    var tilt=amb+push;
+    fx.strokeStyle="rgba(110,210,150,0.95)";fx.lineWidth=1.8;
+    fx.beginPath();
+    fx.moveTo(b.x,GROUND);
+    fx.quadraticCurveTo(b.x+tilt*BL*0.5,GROUND-b.h*0.6,b.x+tilt*BL,GROUND-b.h+Math.abs(tilt)*6);
+    fx.stroke();
+  }
+}
+
+function drawTable(){
+  var rows="",labels=["10%","20%","30%","50%","70%","90%","100%"];
+  labels.forEach(function(lb){
+    var u=parseFloat(lb)/100;
+    var a=v28(u);
+    var b=v30(u);
+    var c=v29(u);
+    rows+="<tr><td>"+lb+"</td><td>"+a.toFixed(3)+"</td><td>"+b.toFixed(3)+"</td><td>"+c.toFixed(3)+"</td></tr>";
+  });
+  document.getElementById("tbl").innerHTML=rows;
+}
+
+function bind(id,key,fmt){
+  var el=document.getElementById(id),out=document.getElementById("v-"+id);
+  function upd(){P[key]=parseFloat(el.value);if(out){out.textContent=fmt(P[key]);}drawTable();}
+  el.addEventListener("input",upd);upd();
+}
+bind("tau","tau",function(v){return v.toFixed(2);});
+bind("spd","spd",function(v){return v.toFixed(1);});
+bind("r","r",function(v){return v.toFixed(1);});
+bind("s","strength",function(v){return v.toFixed(1);});
+
+buildBlades();
+drawTable();
+function loop(ts){
+  if(!last){last=ts;}
+  var dt=Math.min(0.033,(ts-last)/1000);last=ts;
+  drawCurve();drawField(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

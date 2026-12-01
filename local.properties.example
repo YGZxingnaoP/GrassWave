@@ -1,0 +1,9 @@
+# 复制成 local.properties 后填写本机路径（这个文件不会进仓库）
+#
+# BBS（BBS mod）：https://github.com/mchorse/bbs-mod 的发布 jar
+# Iris：https://modrinth.com/mod/iris
+#
+# Windows 反斜杠请用正斜杠或双反斜杠：
+#   bbs_jar=D:/HMCL/.minecraft/versions/BBS_studio/mods/bbs-2.7-1.20.1.jar
+bbs_jar=
+iris_jar=

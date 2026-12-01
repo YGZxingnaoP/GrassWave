@@ -1,0 +1,21 @@
+# 统一换行，避免 Windows 上 clone 下来把 shader 补丁改成 CRLF 导致补丁锚点匹配失败
+* text=auto eol=lf
+
+# 光影补丁：必须是 LF（Patcher 按行匹配锚点）
+*.gw    text eol=lf
+*.glsl  text eol=lf
+*.properties text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+
+# Windows 脚本保持 CRLF
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二进制
+*.png   binary
+*.jar   binary
+*.zip   binary
+
+# GitHub 语言统计：把 .gw 当 GLSL 处理
+*.gw    linguist-language=GLSL

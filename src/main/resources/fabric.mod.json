@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "grasswave",
+  "version": "${version}",
+  "name": "GrassWave",
+  "description": "BBS addon: 风球（重物落地式的径向冲击风）+ 公共光影包补丁器。",
+  "authors": ["GrassWave"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.grasswave.GrassWaveClient"],
+    "bbs-addon": ["com.grasswave.GrassWaveAddon"],
+    "bbs-client-addon": ["com.grasswave.GrassWaveClientAddon"]
+  },
+  "mixins": ["grasswave.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "fabric-api": "*",
+    "minecraft": "1.20.1",
+    "bbs": "*"
+  },
+  "suggests": {
+    "iris": "*"
+  }
+}

@@ -1,0 +1,680 @@
+# GrassWave —— BBS 风球 · 植被冲击风
+
+BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公共光影包补丁器。
+
+**当前版本：v28**　交付物：`mods/GrassWave-1.0.0.jar`（已安装）
+
+---
+
+## 快速开始
+
+| 我要… | 怎么做 |
+|---|---|
+| 在 BBS 里放一个风球 | 添加 Form → 「风球」→ 调 `radius / strength / falloff / shell` |
+| 把补丁打进光影包 | 游戏内设置页 → `风球（GrassWave）` → 选源包 → 点打补丁 → 光影里重载 |
+| 从源码编译 | 先填 `local.properties`（见 §6.1）→ `gradle remapJar` → 产物在 `build/libs/` |
+| 检查补丁完整性 | `python verify_patch.py`（应 10 ok / 0 miss） |
+| 检查两份包是否同步 | `python check_both_packs.py`（应 51~59 项全过） |
+| 看效果示意 | 打开 `wind_demo.html`（浏览器直接打开，无依赖）——对比「指数回落 vs smoothstep 钉住峰值」 |
+
+> 两个检查脚本路径都相对脚本自身解析，**在项目根目录或在 grasswave 里跑都可以**。
+
+**仓库里有什么 / 没有什么**
+
+| 有 | 没有（自己准备） |
+|---|---|
+| `src/`（Java 源码 + 两份 `.gw` 补丁 + 图标） | `local.properties`（本机 jar 路径，含绝对路径） |
+| 构建脚本、`README.md`、`wind_demo.html` | `build/` `.gradle/`（构建产物，约 56 MB） |
+| 三个校验脚本 | BBS / Iris 的 jar（不分发） |
+| | 光影包本身（`shaderpacks/`，属第三方，请自行下载） |
+
+**目录体积**：源码 + 脚本只有 0.1 MB；`.gradle/` + `build/` 占 56.6 MB，全是可再生成的构建缓存，
+要腾空间可以直接删（`mods\GrassWave-1.0.0.jar` 已经装好，删了不影响游戏，只是下次编译要重下依赖）。
+
+进游戏后按 **§7 的顺序**验证，不要凭感觉。
+
+---
+
+## 0. 上一版为什么"完全没效果"（有日志，不是猜）
+
+`logs/latest.log`：
+
+| 时间 | 事件 |
+|---|---|
+| 19:34:01 | `Using shaderpack: ..._IRLights`（**不含** grasswave 的包，先建了 pipeline） |
+| 19:34:01 | `[GrassWave] injected shader uniforms` ← **全程只出现 1 次** |
+| 19:34:07 | `Using shaderpack: ..._IRLights_GrassWave`（真正要用的包，新建 pipeline） |
+
+旧 `CustomUniformsBuilderMixin` 里有个 `private static boolean grasswave$injected`，注入一次就永久置真。
+而 Iris **每换一次光影都会新建 `CustomUniforms`**，于是 uniform 全注到了那条没用的 pipeline 上，
+真正在用的 pipeline 里 `waveCount` 恒为 0 → shader 恒走"球外"分支 → 草一动不动。
+
+修法：去掉 static 开关，每次 `build(holder)` 都注入（每个 build 产出不同对象，不会重复）。
+日志里现在应该每次 reload 都能看到一行 `injected shader uniforms`。
+
+---
+
+## 1. 结构
+
+```
+grasswave/                                  ← 仓库根（Fabric 1.20.1 + bbs 2.7）
+├─ README.md                                ← 本文档
+├─ .gitignore / .gitattributes              ← 只提交源码；.gw 强制 LF
+├─ local.properties.example                 ← 复制成 local.properties 填本地 jar 路径
+├─ build.gradle / settings.gradle / gradle.properties
+├─ wind_demo.html                           ← 回落曲线可视化对照（浏览器打开）
+├─ verify_patch.py                          ← 离线校验 .gw 锚点（不改源包，含 @version 检查）
+├─ check_both_packs.py                      ← 回归检查：两份包 + Java + jar 是否都同步
+├─ to_lf.py                                 ← 把 .gw 统一成 LF（可选，跑一次即可）
+├─ gen_icon.py                              ← 重新生成 assets 里的 16×16 风球图标
+└─ src/main/
+   ├─ java/com/grasswave/
+   │  ├─ GrassWaveClient.java               client 入口：图标资源包 + Form/渲染器注册
+   │  ├─ GrassWaveAddon.java                bbs-addon 入口：设置页 "grasswave"
+   │  ├─ GrassWaveClientAddon.java          bbs-client-addon 入口：L10n / 分类 / 编辑器 / 每帧收集
+   │  ├─ form/WindSphereForm.java           radius / strength / falloff / shell
+   │  ├─ wave/WaveRegistry.java             每帧重建的球数据（相机相对 float）
+   │  ├─ client/GrassWaveSettings.java      设置项静态引用
+   │  ├─ client/wave/FilmWindCollector.java 从 film 的 actor 实体取球心
+   │  ├─ client/render/WindSphereFormRenderer.java  只画线框球
+   │  ├─ client/ui/UIWindSphereForm.java            form 编辑页
+   │  ├─ client/ui/UIWindSphereFormPanel.java       半径/强度/壳体锐度
+   │  ├─ client/ui/WindSphereFormSection.java       表单列表里的「风球」分类
+   │  ├─ client/patch/Patcher.java                  .gw 解析 / 复制包 / 校验
+   │  └─ mixin/
+   │     ├─ CustomUniformsBuilderMixin.java  往 CustomUniforms 里塞 65 个 uniform
+   │     └─ UISettingsOverlayPanelMixin.java 设置页里的补丁面板
+   └─ resources/assets/grasswave/
+      ├─ textures/icons/wind_sphere.png
+      └─ patches/{complementary.gw, iterationrp.gw}
+```
+
+**只剩 2 个 mixin**，因为这两件事官方 API 覆盖不到（IRLights 也只能这么做）：
+
+| mixin | 为什么必须 |
+|---|---|
+| `CustomUniformsBuilderMixin` | 往 Iris 自定义 uniform 里塞值，BBS 自己也是这么干的 |
+| `UISettingsOverlayPanelMixin` | 设置页里插自定义 UI（按钮/列表），无 API |
+
+其余全部走 BBS 官方事件（`bbs-client-addon` 入口，`@Subscribe`）：
+`RegisterL10nEvent` / `RegisterFormSectionsEvent` / `RegisterFormEditorsEvent` / `FilmEvents.RENDER_AFTER`。
+
+---
+
+## 2. 数据链路
+
+```
+每帧 FilmEvents.RENDER_AFTER(BaseFilmController, WorldRenderContext)
+   │  controller.getEntities()  →  每个 actor 实体（镜头外也在）
+   │  entity.getForm() instanceof WindSphereForm ?
+   │  球心 = lerp(prev, cur, tickDelta) + form.transform.translate
+   │  波前速度 = |球心速度| + |半径变化率|，按帧差算完再过 0.15s EMA（连续量，没有 tick 阶跃）
+   ▼
+WaveRegistry.beginFrame(相机) → submit(entity, x,y,z, r,s,e,shell, spd) → endFrame(上限)
+   │  以实体实例为键（IdentityHashMap，不会撞）
+   │  排序取最近 N 个；发布成**相机相对** float
+   ▼
+CustomUniformsBuilderMixin → wave{i}X/Y/Z/R/S/E/T/Spd (i=1..8) + waveCount（共 65 个）
+   ▼
+光影 shader 里的 GrassWaveApply / GrassWaveIRP
+```
+
+**为什么不挂 `FormUtilsClient.render`**：那条路只在球被画出来时才触发（镜头外就丢），
+而且 UI 预览里的矩阵是垃圾，会把球心写坏 —— 旧日志里 `count=1` 但球心在
+`(-9,-64,10)` / `(11,-58,36)` 之间乱跳就是这个原因。
+
+---
+
+## 3. 效果模型（物理：重物落地）
+
+### 3.1 全局风向（test 的 windControl，**必须保留**）
+
+补丁会把 test 包的全局风向系统原样搬进公共包（两个包各一套，名字/路径按各自的约定）：
+
+| | Complementary | IterationRP |
+|---|---|---|
+| 实现文件 | `shaders/lib/misc/windControl.glsl` | `shaders/Lib/IndividualFunctions/WindControl.glsl` |
+| 选项位置 | `shaders/lib/common.glsl` | `shaders/Lib/Settings.glsl`（Plants 区块） |
+| 手感常数 | `WIND_CROSS_SCALE 0.35 / WIND_DIP 0.10 / WIND_LEAN_FOLIAGE 5.0 / WIND_LEAN_LEAVES 4.0 / WIND_LIFT_SCALE 0.6` | `WIND_CROSS_SCALE 0.35 / WIND_LEAN_BASE 0.0539 / WIND_LIFT_SCALE 0.02 / WIND_LIFT_MAX 0.4 / WIND_GUST_LENGTH 5.099` |
+| 入口 | `ApplyWindToWave(wave, lean)` | `FoldOffsetToWind` + `GetWindLean` + `GetWindSwayDir` + `GetWindLift` |
+
+两个包都加 `WIND_DIR_X / WIND_DIR_Y / WIND_DIR_Z` 三个 BBS 光影曲线选项（默认 0.0，-10.0~10.0 步长 0.1）。
+三个都是 0.0 时全部走"原版分支"，与原版逐位一致。
+
+**⚠ 关键：选项要被 BBS 曲线识别，必须同时有**
+
+1. `#define WIND_DIR_X 0.0 //[...]`（值 + 取值列表）
+2. `lang/<...>.lang` 里的 `option.WIND_DIR_X=...` ← **这一条才是"注册"**
+
+依据：`BBSRendering.getShadersSliderOptions()` = `getSliderProperties()` ∪ `getShadersLanguageMap()`，
+而 Complementary 自己的选项（`WAVING_I` 等）**根本不在 `shaders.properties` 里**，只有 lang 条目——
+所以 `option.NAME=` 就是注册，`shaders.properties` 的 `sliders=` / `screen.*` 只是 Iris GUI 摆位。
+
+v14 之前漏了 lang 条目 → 选项没注册 → 曲线调它只是改了个没人读的 `#define`（用户报的"曲线不生效"）。
+v16 起：
+- Complementary 只有 `lang/en_US.lang` → 写它一条就够；
+- IRP 同时有 `lang/en_us.lang` 和 `lang/zh_cn.lang` → **两个都要写**（中文客户端会读 zh_cn，
+  只写 en_us 的话中文环境照样不生效）。
+**不要**去改 `sliders=`/`screen.*`：Unbound 与 Reimagined 的 properties 结构不同，加了会让 Reimagined 打不上补丁。
+
+IRP 还额外搬了 test 的**阵风方向连续过渡**（这是"还原原版要丝滑"的关键）：
+
+```glsl
+float gustBlend = min(windVec.z, 1.0) * windVec.w;
+vec2 gustDir = mix(vec2(5.0, -1.0), windVec.xy * WIND_GUST_LENGTH, gustBlend);
+vec2 uv = (worldPos.xz + timer * gustDir) * 0.05;
+```
+
+`windStrength` 来自噪声采样，如果风向直接插进采样坐标，风向归零/恢复时噪声位置会**跳变** →
+草会"咔"一下。用 `mix(原版固定方向, 风向, blend)` 过渡，同时用 `WIND_GUST_LENGTH`
+保持"风速"一致（长度不变），所以调风向时草的形状连续变化，不会突然换一张噪声。
+
+### 3.2 二格高植被的上段拉伸（test 的 FOLIAGE_UPPER_STRETCH）
+
+公共包里 `mat == 10021`（Upper Layer Foliage）原本是 `DoWave_Foliage(..., 1.0)` —— 整段刚性平移，
+所以二格高的草/花只会平移、不会弯。补丁改成 test 的写法：
+
+```glsl
+DoWave_Foliage(playerPos.xyz, worldPos, 1.0 + step(gl_MultiTexCoord0.t, mc_midTexCoord.t) * FOLIAGE_UPPER_STRETCH);
+```
+
+`#define FOLIAGE_UPPER_STRETCH 1.0`。
+
+**为什么必须是 1.0**：位移沿高度的倍率要是严格线性的。
+下段 = 底 0 → 顶 1.0；上段 = 底 1.0 → 顶 1.0 + S。
+- `S = 1.0` → 0 / 1.0 / 2.0，**等比递增 = 一条直线地倒**；
+- `S = 0.6`（test 原值）→ 0 / 1.0 / 1.6，接缝处斜率从 1.0 掉到 0.6，会留下一个折角，
+  看起来就是"两段各弯各的"（用户报的割裂感）。
+
+中线判定用的是 `step(v, mid)`，不依赖 UV 具体数值范围，所以在图集/局部空间下都能拿到有效梯度。
+
+IRP 的对应位置是 `grassWeight`（`mc_Entity.x == 7021.0` 那一支），公共包原本是
+`grassWeight = grassWeight * 0.6 + 0.6` —— 一整块固定 0.6~1.2，模型 UV 不跨中线时没有高度梯度。
+补丁改成 test 的写法：
+
+```glsl
+grassWeight = max(grassWeight, 1.0 - gl_MultiTexCoord0.y) * 0.6 + 0.6;
+```
+
+用 `1.0 - 贴图 v` 作连续兜底，下段顶端与上段底端都取 0.6（接缝无缝），上段顶端到 1.2。
+
+### 3.3 风球（叠加在全局风向之上）
+
+球是**空心**的，只有贴着球面的一薄层壳干涉植被，方向 = 从球心指向该顶点。
+
+```
+x = 距离 / 半径        shell = 壳层厚度（每个球自己的 wave{i}T，表单里的 shell 参数，默认 0.30）
+| x - 1 | >= shell  → 强度 0        （球心方向和外侧都完全原样）
+| x - 1 | = 0       → 强度 1        （球面最强）
+band = 1 - smoothstep(0, shell, |x-1|)
+强度 = pow(band, falloff)
+```
+
+`falloff` 是**壳内锐度**（越大越只有紧贴球面的一层受力）；
+`shell` 是**壳层厚度**（0.30 = 只有 ±0.3R，离球面 0.3R 以外严格为 0 = 掠过即恢复原样）。
+v23 起 `shell` 从 `#define GW_SHELL` 变成**可配置**：`WindSphereForm.shell` →
+`WaveRegistry` → uniform `wave{i}T` → `GrassWaveOne(..., t)`，`t<=0` 时退回 `GW_SHELL`。
+
+### 3.4 风球的叠加方式（v25 起：**只加不改**）
+
+```glsl
+// v24 及以前（错误）：把包自己的摆动"赋值"掉
+wave.xz = mix(wave.xz, 径向方向, blend);   // ← 球内草的往复摆动被抹掉，离开时 blend→0 就"啪"地弹回
+
+// v25（正确）：只在原摆动上叠加推力
+wave.xz += (h / hl) * (lean * (1.0 - exp(-hl)));
+```
+
+**为什么必须是"加"**：`wave` 是光影包自己算出来的摆动（含全局风向）。
+一旦用 `mix` 替换，球内草就只剩一个静态位移、自己的往复摆动被抹掉 —— 看起来像被编程赋值，
+球一过又瞬间弹回原样（用户报的"闪现瞬间回去"）。改成叠加后，草的摆动一直在，
+推力衰减的过程就是"慢慢飘回去"的过程。
+
+**恢复速度仍然由尾迹决定**（只有空间剖面的话恢复速度 = 球速）：`pow(1-u, GW_WAKE_DECAY)` 让推力
+在球离开后继续存在 ~`GW_WAKE_TAU` 秒并平滑衰减。
+
+### 3.4b 幅度公式（v28：软膝，不许有平台）
+
+v27 及以前用的是 `amp = lean * (1 - e^-hl)`。它有一个**硬饱和**：
+
+| strength | hl | amp（lean=0.5） | 相对峰值 | 梯度 |
+|---|---|---|---|---|
+| 1 | 1 | 0.316 | 63% | 0.184 |
+| 2 | 2 | 0.432 | 86% | 0.068 |
+| 4 | 4 | 0.491 | **98.2%** | 0.009 |
+| 8 | 8 | 0.500 | **99.97%** | 0.000 |
+
+`strength` 一大，整个环心就钉在 `lean` 上：**草到顶了就不再随波前变化 = 僵直**。
+
+v28 改成有理软膝：
+
+```glsl
+#define GW_PUSH_CAP 1.60                       // 软上限（格），不是平台
+float mag = lean * hl;
+float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
+```
+
+| strength | hl | amp | 梯度 |
+|---|---|---|---|
+| 1 | 1 | 0.381 | 0.290 |
+| 4 | 4 | 0.889 | 0.099 |
+| 8 | 8 | 1.143 | 0.041 |
+| 16 | 16 | 1.333 | 0.014 |
+
+一直还在长、梯度也一直存在（同强度下比旧公式大 5 倍以上），所以不会出现"顶到上限僵住"。
+上限只是渐近线 `GW_PUSH_CAP`，避免 v19 那种"把草拉成丝"（3.4 格 × 二格高顶端 ×2 = 6.8 格）。
+IRP 用同一个式子（`mag = GW_IRP_LEAN * fl`）。
+
+### 3.5 风球剖面（v30 定稿：指数 × 紧凑窗）
+
+```glsl
+#define GW_TAU      0.35   // 回落时间常数 τ：掉到 5% 约用 0.74τ
+#define GW_TAIL_MAX 1.00   // e 折宽度上限（×R）；<=1 保证球心处严格为 0
+
+float dd = dist / r - 1.0;                                 // >0 球外，<0 球内
+float L  = clamp(spd * GW_TAU / r, shell, GW_TAIL_MAX);     // e 折宽度（×R）
+float u  = abs(dd) / L;
+float band = exp(-3.0 * u) * max(0.0, 1.0 - u * u);         // ← 全部内容
+float infl = pow(band, clamp(e, 0.5));
+```
+
+`spd` = **波前速度（标量）** = |球心速度| + |半径变化率|，Java 侧按帧差算完再过
+0.15 秒 EMA（`FilmWindCollector.frontSpeed`）。
+
+**为什么这样就不顿**：波前走完 `L×R` 格正好花 `τ` 秒 → 衰减时间与半径、速度都无关；
+而整条剖面只是位置和标量的连续函数，**没有事件、没有阈值、没有方向投影**
+——和包自己的噪声场同一性质（"windX 为什么丝滑"就是这个原因）。
+
+**为什么要"指数 × 紧凑窗"（v30 修的）**：
+
+| u（相对 L） | v28 `1-smoothstep` | **v30 `exp·窗`** | v29 纯指数 |
+|---|---|---|---|
+| 0.10 | 0.972 ← 钉在峰值 | **0.733** | 0.741 |
+| 0.30 | 0.784 | **0.370** | 0.407 |
+| 0.50 | 0.500 | **0.167** | 0.223 |
+| 0.90 | 0.028 | **0.013** | 0.067 |
+| 1.00 | 0 | **0** | 0.050 ← 回不到原样 |
+| 2.00 | 0 | **0** | 0.003 |
+
+- `1-smoothstep` 在峰值处导数为 0 → 离开后力长时间贴在最大值（10% 时还有 97%），中段才掉；
+- 纯指数尾巴无限长 → 远处永远留一点残余，而且 `GW_TAIL_MAX=1.5` 时球心还有 13.5%
+  → **草永远回不到原样**；
+- 现在乘上 `max(0, 1-u²)`：`|dd| ≥ L` 处**严格为 0**，`L ≤ 1` 时球心也是 0，u<1 之内仍先快后慢。
+
+实测形状（τ=0.35、波前 4 格/秒、R=3 → L=0.47）：
+
+| 经过时间 | 0.087s | 0.175s | 0.252s | 0.35s |
+|---|---|---|---|---|
+| 剩余力 | 0.44 | 0.17 | 0.056 | **0** |
+
+**v24~v26 为什么顿**（三次踩坑记录，别再回去）：
+
+1. v24：`mix(wave, 径向方向, blend)` —— 把包自己的摆动**赋值**掉，离开时 blend 归零就跳。
+2. v25：用逐 tick（20Hz 阶跃）的 `(cur-prev)` 当速度，还 `smoothstep(0.6,2.5,|v|)` 切"动没动"
+   → 尾迹长度/方向每秒跳 20 次。而且尾迹是**空心**管，草被扫过后正好落在中轴（壳剖面=0）→ 瞬间归零。
+3. v26：改实心气柱 + 方向沿速度，还是靠逐 tick 速度，且**内外两侧宽度不对称**
+   （内宽 L、外宽 shell）→ 球离开时释放只有 0.22 秒。
+
+实测量化（v27 那版 smoothstep，R=3、波前 4 格/秒、τ=0.45，60Hz 逐帧模拟）——**只用来证明"没有逐帧跳变"**：
+
+| 情形 | 逐帧最大跳变 | 峰值后衰减到 5% |
+|---|---|---|
+| 理想（有状态） | 0.024 格 | 0.42 s |
+| v27（波前宽度） | 0.024 格 | 0.42 s |
+| 速度 20Hz 阶跃、无 EMA | 0.049 格 | — |
+| 速度 20Hz 阶跃 + EMA 0.15s | 0.025 格 | — |
+
+膨胀环情形（球心不动、半径 6 格/秒和 12 格/秒）：衰减时间都是 0.42 s ✓ 与速度无关。
+形状对比（v28 smoothstep vs v29 指数）见 §3.5 的表，或在 `wind_demo.html` 里拖动 τ 直观看。
+
+### 3.6 已废弃的尾迹方案（v24~v26，仅作记录）
+
+v24~v26 用「沿速度拖一条气管」来制造时间衰减，全部被 v27 的「波前宽度」取代。
+保留这段只是为了别再走回头路：尾迹要么空心（草落在中轴上→瞬间归零），要么实心但仍靠逐 tick 速度（→20Hz 阶跃顿挫），而且内外两侧宽度不对称会让释放只有 0.2 秒。
+
+**层级关系（关键）**：风球是**叠加**在全局风之上的，全局风向永远在下面：
+
+```glsl
+wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE);                    // 全局风向（永远生效）
+...
+wave.xz += push;                                                     // v25 起：只加不改
+```
+
+- `GrassWaveApply` 里 `hl < 1e-5`（球管不到）→ **原样返回**，全局风向/包自己的摆动一点不改；
+- 管的到 → **加**一个推力矢量，绝不 `mix` 掉原来的摆动（v24 的错，见 §3.5）；
+- `0.5 = WIND_LEAN_FOLIAGE(5.0) × 后面那句 wave *= 0.1`（本函数插在 `*= 0.1` 之后，单位是"格"）；
+- 幅度 `cap*mag/(cap+mag)`（v28 软膝，详见 §3.4b）：小值近似线性、大值渐近 `GW_PUSH_CAP`，不会到顶僵住；
+- **只做水平**：有意不加"垂直气流"。球心的 `f.y` 会把二格高植物的上段一路往上推，
+  看起来像"草不断向上长"，所以只保留地表水平外推，垂直方向只有 `GW_DIP` 下沉。
+
+多球重叠 = 力矢量相加；上限默认 8（设置项 `max_spheres` 可调 0~8，0 = 关闭）。
+
+---
+
+### 3.4 历史：v19~v26 修过的连续性问题（部分已被 v27 取代）
+
+| 症状 | 原因 | 修法 |
+|---|---|---|
+| 球扫过时边缘一圈硬边 | 球面外侧是**线性**收尾，`x=1` 处两边导数不同 → 硬拐点 | 外侧改 `1.0 - smoothstep(1.0, 1.0+GW_SKIN, x)`（x=1 处导数为 0） |
+| 球正好在草**正上方**时有一下跳 | `GrassWaveApply` 在 `hl<1e-5` 时直接 return，但 `lift` 没乘 blend → `clamp(f.y*GW_LIFT)` 从 0 跳到满值 | `lift` 也乘 `blend`，并且 `blend` 用**合力大小** `smoothstep(0,1,length(f))` |
+| 开菜单 / 暂停后关掉菜单，草"啪"一下回来 | `waveCount` 从 1 硬切到 0（250ms 过期） | `WaveRegistry` 改成**淡出**：过期后 250ms 内强度滑到 0，数量最后才归零 |
+| 调风向时草突然换一张噪声（IRP） | 风向直接插进了阵风噪声的采样坐标 | 用 `mix(原版固定方向, 风向, blend)` + `WIND_GUST_LENGTH` 保持风速（见 §3.1） |
+
+另外 `blend` 从 `min(hl,1.0)` 换成 `smoothstep(0,1,fl)`：`min` 在 `hl=1` 处有折点，
+`hl` 跨过 1 的时候会有一点点"卡"，`smoothstep` 两端导数都是 0，越过 1 时无感。
+
+### 3.5 IRP 的数值换算（为什么不能照抄 Complementary / test 的常数）
+
+两边的管线结构不同，**同样意义的"强度 1.0"落到位移上差 1 个数量级**：
+
+| | Complementary | IterationRP |
+|---|---|---|
+| 位移语句 | `playerPos.xyz += wave * waveMult;` | `worldPos.xz += (offset + lean) * windStrength;` |
+| 倒伏量 | `WIND_LEAN_FOLIAGE(5.0) × 0.1` = **0.5 格** | `WIND_LEAN_BASE × windStrength` |
+| `windStrength` | 不存在 | `(噪声×0.85+0.15) × lightWeight² × grassWeight × GRASS_AMPLITUDE`<br>典型 ≈ 0.575 × 1 × 1 × 1.0 |
+| 高度权重 | `waveMult`：下段 1.0、上段 1.0→2.0 | `grassWeight`：原版 0.6 / 1.2 |
+
+换算（v19）：
+
+1. **高度剖面**：把 IRP 的 `grassWeight` 从 `0.6 / 0.6+0.6` 改成 `1.0 / 1.0+1.0`
+   → 变成 `0 → 1.0 → 2.0`，与 Complementary 的 `FOLIAGE_UPPER_STRETCH = 1.0` 完全同一条直线。
+   （0.6 那套的斜率只有 Complementary 的 60%，上段看起来就是不弯。）
+2. **倒伏量**：`WIND_LEAN_BASE` `0.0539 → 0.75`
+   （0.75 × 典型 windStrength 0.575 ≈ 0.43 格，噪声峰值时 ≈ 0.75 格，顶端 ×2 ≈ 1.5 格，
+   与 Complementary 的 0.5 / 1.0 格同一量级。原来的 0.0539 是"原版固定倾斜向量长度"，
+   完全没算 5.0×0.1 那套换算，所以小 18 倍 —— 表现就是"不变形"。）
+3. **风球径向**：v32 起推力以「格」为单位**直接相加**（`GrassWavePush`，只乘 `grassWeight`），
+   幅度 `GW_IRP_PUSH_LEAN = 0.50` 格，与 Complementary 的 `lean 0.5` 同一量纲（见 §3.5b）。
+
+改动这三个数时记住：**IRP 里所有水平量都要再乘一次 `windStrength`（≈0.575）**，
+Complementary 里不用。想让两边视觉一致，IRP 的常数 ≈ Complementary 常数 ÷ 0.575。
+
+### 3.5b IRP 的风球推力为什么必须「按格相加」（v32）
+
+IRP 的 grass 分支是这么写的：
+
+```glsl
+vec2 uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;
+float windStrength = BicubicBlurTexture(uv) * 0.85 + 0.15;   // ← 噪声采样坐标随 timer 滚
+windStrength *= lightWeight * lightWeight;                    // ← 光照
+windStrength *= grassWeight * GRASS_AMPLITUDE;                // ← 高度权重 + 设置
+...
+uv = uv * (4.0 + 4.0*isWheats) + timer * vec2(-2.0, 2.0) * 0.2;
+float rand = BicubicBlurTexture(uv);                          // ← 又一个滚动噪声
+worldPos.xz += (offset + lean) * windStrength;
+```
+
+**`windStrength` 每帧都在变**（gust 噪声在滚），而且因光照、`GRASS_AMPLITUDE`、高度而变。
+把风球推力塞进 `grassWave` 再乘它，就同时踩三个坑：
+
+| v30/v31 的写法 | 症状 |
+|---|---|
+| 推力 × `windStrength` 里的滚动噪声 | 推力随噪声抖 → **抽搐** |
+| 推力 × `lightWeight²` | 阴影里推力变弱 |
+| 推力 × `GRASS_AMPLITUDE` | 改个设置幅度全变（v30 固定 0.87 时相当于环境风 6~7 倍） |
+
+v32 起推力**以「格」为单位直接相加**，只单独乘高度权重 `grassWeight`：
+
+```glsl
+worldPos.xz += grassWave * windStrength;                          // 原包自己的风（保持原样）
+worldPos.xz += GrassWavePush(worldPos.xyz, grassWeight);          // 风球推力（格）
+
+vec2 GrassWavePush(vec3 worldPos, float heightWeight) {
+    vec2 f = GrassWaveForce(worldPos - cameraPosition).xz;
+    float fl = length(f);
+    if (fl < 1e-5) return vec2(0.0);
+    float mag = GW_IRP_PUSH_LEAN * fl;                            // 0.50 格
+    float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
+    return (f / fl) * (amp * heightWeight);                       // 底端 0 → 顶端 0.38 格
+}
+```
+
+- 幅度与 Complementary 的 `lean 0.5` 同一量纲，软膝后 ≈ 0.38 格，两边一致；
+- 高度剖面只来自 `grassWeight`（0 → 1.0 → 2.0），和 `waveMult` 同一条直线；
+- 与噪声、光照、`GRASS_AMPLITUDE`、`WIND_DIR` 全部解耦 → 不抽、不随设置漂移；
+- 想更含蓄/更猛只改 `GW_IRP_PUSH_LEAN`：0.35 / 0.50 / 0.80。
+
+## 4. 补丁器`.gw` 是自定义 DSL（不是正则）：
+
+```
+@target / @name / @version     头信息（@version 必须等于 Patcher.VERSION，否则拒绝）
+@file 内部路径                 整文件写入
+<<<
+内容
+>>>
+
+@swap 内部路径                 精确字符串替换（逐字符一致）
+<<<
+原文
+>>>
+<<<
+替换后
+>>>
+
+@swap-optional 内部路径        同上，但未命中不算失败（只给"包可能已自带"的改动）
+<<<
+原文
+>>>
+<<<
+替换后
+>>>
+```
+
+规则：
+1. 源包**只读**，只复制成 `<包名>_GrassWave`；
+2. 任何一条规则未命中 → **删除整个副本**并报错（不留半成品）；
+3. 补丁路径做 `normalize + startsWith` 校验（防 `../` 逃逸）；
+4. 保留源文件的 CRLF/LF；
+5. 成功后写 `grasswave.marker`（版本 + 补丁名 + 源包）；设置页会对比版本，过期会提示重打；
+6. 开机不自动执行，只在设置页点「立即打补丁」；**不自动重载光影**（要求里明确不要）。
+
+### 锚点（已离线验证 5 个组合全命中）
+
+| 包 | 结果 |
+|---|---|
+| ComplementaryUnbound_r5.9.3.zip | 8 ok / 0 miss |
+| ComplementaryReimagined_r5.8.1.zip | 8 ok / 0 miss |
+| ComplementaryUnbound_r5.9.3_IRLights（私有包） | 8 ok / 0 miss |
+| ComplementaryUnbound_r5.9.3_IRLights-GrassWaving-test（**原 test**） | 8 ok / 0 miss |
+| IterationRP-Shaders-All-Versions-v0.8.26.zip | 8 ok / 0 miss |
+
+`complementary.gw` 的 8 条规则：
+
+| # | 类型 | 位置 | 锚点 |
+|---|---|---|---|
+| 1 | file | `lib/misc/windControl.glsl` | 全局风向（整文件写入） |
+| 2 | file | `lib/misc/grasswave.glsl` | 风球（整文件写入） |
+| 3 | swap | `lib/common.glsl` | `#define WAVING_I_RAIN_MULT 100 //[...]` → 后面加 WIND_DIR_X/Y/Z |
+| 4 | swap | `wavingBlocks.glsl` | `vec3 GetRawWave(in vec3 pos, float wind) {` → 前面插两个 include + `FOLIAGE_UPPER_STRETCH` |
+| 5 | swap | `wavingBlocks.glsl` | `wave.z = wave.z * 8.0 + wave.y * 4.0;` → 后面加全局风向（Foliage） |
+| 6 | swap | `wavingBlocks.glsl` | `wave *= 1.0 - inSnowy; ...` → 后面加全局风向（Leaves） |
+| 7 | **swap-optional** | `wavingBlocks.glsl` | `else if (mat == 10021) { DoWave_Foliage(..., 1.0);` → 上段拉伸 |
+| 8 | swap | `wavingBlocks.glsl` | `    playerPos.xyz += wave * waveMult;` → 前面插 `GrassWaveApply(...)`（**命中 2 处**） |
+
+`iterationrp.gw` 的 8 条规则：
+
+| # | 类型 | 位置 | 锚点 |
+|---|---|---|---|
+| 1 | file | `Lib/IndividualFunctions/WindControl.glsl` | 全局风向（整文件写入，照 test） |
+| 2 | file | `Lib/Misc/grasswave_irp.glsl` | 风球（整文件写入） |
+| 2.5 | swap | `Lib/Settings.glsl` | `  //#define WAVING_PLANTS` → **强制打开**（见下方 ★） |
+| 3 | swap | `Lib/Settings.glsl` | `//Water-----` → 前面加 WIND_DIR_X/Y/Z |
+| 4 | swap | `WavingPlants.glsl` | `void WavingPlants(...){` → 前面插两个 include |
+| 5 | swap | `WavingPlants.glsl` | `vec2 uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;` → 阵风方向连续过渡 |
+| 6 | swap | `WavingPlants.glsl` | 树叶那行 `* vec3(1.0, 0.5, 1.0)` → `* GetWindSwayDir(vec3(1.0, 0.5, 1.0))` |
+| 7 | swap | `WavingPlants.glsl` | `grassWeight = grassWeight * 0.6 + 0.6;` → 二格高上段连续梯度 |
+| 8 | swap | `WavingPlants.glsl` | `worldPos.xz += (offset + vec2(-0.05, 0.02) * rainAmp.x) * windStrength;`（两行）→ 全局风向 + 风球接管 |
+| 9 | swap | `lang/en_us.lang` | `option.LEAVES_AMPLITUDE=...` → 追加 WIND_DIR_* 的英文注册 |
+| 10 | swap | `lang/zh_cn.lang` | `option.LEAVES_AMPLITUDE=树叶摆动幅度` → 追加 WIND_DIR_* 的中文注册 |
+
+**★ IRP 必须打开 `WAVING_PLANTS`（v18 已由补丁强制打开）**
+
+IRP 的 `Lib/Settings.glsl` 默认是 `//#define WAVING_PLANTS`（注释掉的），而
+`Lib/Programs/Gbuffers/Terrain_VS.glsl` 里 **include 和调用都被 `#ifdef WAVING_PLANTS` 包着**：
+
+```glsl
+#ifdef WAVING_PLANTS
+    #include "/Lib/IndividualFunctions/WavingPlants.glsl"
+#endif
+...
+#ifdef WAVING_PLANTS
+    WavingPlants(worldPos, g_blockLight.y);
+#endif
+```
+
+所以不打开这个开关，补丁注入的代码**根本不会进编译** → 表现就是"IRP 完全没一点效果"。
+Iris 的选项文件（`shaderpacks/<包名>.txt`）对这个新包名是空的（只有 `INFO_1=1`），
+不会继承原包设置，所以只能由补丁自己把默认值打开。
+
+`SHADOW_WAVING_PLANTS` **保持默认关闭**（IRP 自己的性能选项；打开后阴影贴图里的草也会摆，
+但会额外增加顶点开销，还在 PT 体素化路径里生效）。需要摆动阴影就去 IRP 选项里手动开。
+
+两种"不算失败"的情况：
+- **幂等**：`from` 找不到但 `to` 已经在文件里 → 记 `already`，算通过（重复打补丁不会报错）。
+- **`@swap-optional`**：`from`/`to` 都没有也放过（记 `optional skip`）。只给第 7 条用 ——
+  原 test 包本来就自带 `FOLIAGE_UPPER_STRETCH`，逐字匹配不可能命中（它的注释不同）。
+
+除此之外任何一条不命中 → **删除整个副本**并报错。
+
+因为锚点建在"包自己的最终位移 / 自身语句"上，所以公共包、IRLights 私有包、原 test 包都能打，
+而且打完是同一套效果（不是自成一套）。
+
+已打过 IRLights 的 **IRP** 包（`IterationRP-v0.8.26-GrassWaving-test`）锚点不同，会被拒绝并删除副本 ——
+这是设计行为，用原始公共包打即可。
+
+---
+
+## 5. 设置页
+
+`grasswave` 页 / `general` 分类，全部中文（`RegisterL10nEvent`）：
+
+| 设置项 | 键 | 说明 |
+|---|---|---|
+| 显示线框球 | `show_guides` | 编辑器和场景里画线框（`FormRenderType.PREVIEW` + `ENTITY`） |
+| 风球数量上限 | `max_spheres` | 0~8，默认 8 |
+| 源光影包 | `source_pack` | 玩家手选 |
+| 补丁文件 | `patch_name` | `complementary.gw` / `iterationrp.gw` |
+| 上次结果 | `status` | 结果字符串 |
+
+补丁面板：源包列表 → 补丁列表 → 「立即打补丁」→ 上次结果 + 版本警告。
+
+---
+
+## 6. 编译 / 校验 / 安装
+
+### 6.1 准备本地依赖（第一次必做）
+
+BBS 和 Iris 的 jar **不随仓库分发**，需要你自己下载后填路径：
+
+```bash
+cp local.properties.example local.properties   # Windows: copy
+```
+
+```properties
+# local.properties（不会进仓库）
+bbs_jar=D:/你的实例/mods/bbs-2.7-1.20.1.jar
+iris_jar=D:/你的实例/mods/iris-1.7.6+mc1.20.1.jar
+```
+
+也可以用环境变量 `BBS_JAR` / `IRIS_JAR` 代替（优先级低于 `local.properties`）。
+
+### 6.2 编译
+
+```bash
+export JAVA_HOME=/path/to/jdk17        # 需要 JDK 17
+./gradlew remapJar                     # Windows: gradlew.bat remapJar
+```
+
+产物在 `build/libs/grasswave-1.0.0.jar`，复制到 `mods/` 即可。
+
+- 只跑 `jar` 不会更新 `build\libs`（Loom 里最终产物由 `remapJar` 产出）。
+- 编译时只有一条 unchecked 警告（Iris API 泛型擦除），没有错误。
+
+### 6.3 校验
+
+两个脚本都是纯标准库、路径相对脚本自身解析，在哪跑都行：
+
+```bash
+python verify_patch.py         # 补丁锚点是否还命中（需要 shaderpacks 目录，见下）
+python check_both_packs.py     # 两份 .gw + Java + jar 是否同步（51~59 项）
+```
+
+`verify_patch.py` 找不到光影包目录时会提示并跳过：
+
+```bash
+# Windows
+set GRASSWAVE_PACKS=D:\你的实例\shaderpacks
+# Linux / macOS
+export GRASSWAVE_PACKS=~/.minecraft/shaderpacks
+```
+
+改完 `.gw` 一定要跑这两个脚本再进游戏。
+
+---
+
+## 7. 进游戏后按这个顺序验证（不要凭感觉）
+
+1. `logs/latest.log` 搜 `bbs-client-addon loaded` + `bbs-addon loaded`。
+2. 每次加载光影都应出现 `[GrassWave] injected shader uniforms (wave1..wave8 X/Y/Z/R/S/E/T/Spd + waveCount)`
+   —— **旧版就是这里只出现一次，所以完全没效果**。
+3. 设置页 → grasswave → 选公共包 + 补丁 → 「立即打补丁」→ 提示"完成"。
+4. 光影菜单里选 `..._GrassWave`。
+5. 胶片里放一个风球（表单列表「风球」分类），半径 3、强度 1、壳体锐度 1.5。
+6. 打开"显示线框球"，确认线框球心 == 实际吹风的位置（这条能一眼判断球心对不对）。
+7. 还没效果就在 `shaders/lib/misc/grasswave.glsl` 里把 `GrassWaveApply` 的返回值改成
+   `wave + vec3(0.0, 2.0, 0.0)` 做一次"能抬高就是 uniform 通了"的判定。
+8. 光影设置里应该能看到三个新选项 `WIND_DIR_X / WIND_DIR_Y / WIND_DIR_Z`（默认 0.0）；
+   调成 (1.0, 0.0, 0.0) 时所有草应该整体朝 +X 倒 —— 这是全局风向曲线在生效。
+9. 找一株**二格高**的植物（向日葵 / 丁香 / 玫瑰丛 / 牡丹）：调 WIND_DIR 时它的上半段应该是
+   **被拉弯**的，不是整根平移；如果只平移，说明第 7 条规则（`@swap-optional`）没打上。
+10. **丝滑检查**（这轮专门修的）：把 `WIND_DIR_X` 从 1.0 慢慢拉到 0.0 再拉回来 ——
+   草应该连续地立起来 / 倒下去，中间不能"咔"一下；开 ESC 菜单再关掉，草不能瞬间跳回原版。
+11. IRP 那边：设置页选 `IterationRP-Shaders-All-Versions-v0.8.26.zip` + `iterationrp.gw` 打一次，
+   光影里同样应看到 `WIND_DIR_X/Y/Z`；调它时 IRP 的草整体倒伏、二格高植物上段被拉弯。
+12. **幅度上限检查**（v28 修的）：把风球 `strength` 调到 6~8，草应该继续被推得更远，
+   而不是顶在同一个角度不动（v27 的 `1-e^-hl` 会在 hl≈4 时变成平台 = 僵直）。
+
+---
+
+## 8. 已知限制（写清楚，不留坑）
+
+1. **1 帧延迟**：`RENDER_AFTER` 在本帧地面画完之后跑，所以风球数据比画面晚 1 帧（60fps 下无感）。
+2. **球心用 actor 位置 + form 位移**；`replay.relative`/锚点模式下的坐标没参与计算（风球用不到）。
+3. **IRP 的 `WIND_DIR_*` 只在 `Lib/Settings.glsl` 里声明**，没有写进 `shaders.properties` /
+   `lang/*.lang`：所以 Iris 原生选项界面里看不到这三个（不影响 BBS 光影曲线 —— 那套是自己解析
+   `#define` 的）。要让它也出现在 Iris 选项里，得再加两条 properties/lang 规则（未做）。
+4. **IRP 已经打过 IRLights 的包会被拒绝**（锚点不同），用原始公共包。
+5. 编译时 `CustomUniformsBuilderMixin` 的 `List<CachedUniform>` 有一处 unchecked 警告，是 Iris API 的擦除导致的，无副作用。
+6. `MAX = 8` 在 Java（`WaveRegistry.MAX`）、两份 `.gw` 的 uniform 声明里各写了一次；
+   改数量必须三处一起改，并把 `Patcher.VERSION` 和 `.gw` 的 `@version` 一起 +1。
+7. `WIND_DIR_*` 的取值列表（-10.0~10.0，步长 0.1，201 个）**已经直接写死在 `.gw` 里**。
+   要改范围/步长，得重新生成这一串列表（旧的生成脚本已删除，见 git 历史或按同样的格式生成）。
+8. `FOLIAGE_UPPER_STRETCH` 只作用于 `mat == 10021`（原版二格高植物上半段）。
+   模组/资源包自定义的 double_plant 如果走别的 mat，不会被拉伸。
+
+---
+
+## 9. 版本简史（为什么现在是这个样子）
+
+| 版本 | 改了什么 | 踩的坑 |
+|---|---|---|
+| v19 | 球内径向"接管" | `min(hl, 3.0)` 归一化 → 一堵墙 + 断崖 |
+| v21 | 幅度封顶 `lean*(1-e^-hl)` | 这个上限在 v28 被发现会"僵直" |
+| v22~23 | 薄壳剖面 + `shell` 参数化 | 薄壳必然"球一过就恢复"= 闪现 |
+| v24 | 速度尾迹（方向 + u 投影） | 用 `mix` 把包自己的摆动**赋值**掉 → 离开时跳 |
+| v25 | 改成 `wave.xz += push`（只加不改） | 尾迹仍靠逐 tick 速度 |
+| v26 | 实心气柱 + 沿速度方向 | 内外宽度不对称 → 释放只有 0.2 秒 |
+| **v27** | **一条 smoothstep：半宽 = 波前速度 × τ / R** | 波前走 L×R 格正好 τ 秒 → 衰减时间恒等于 τ，且全是连续量 |
+| **v28** | **幅度软膝 `cap*mag/(cap+mag)`** | 删掉 `1-e^-hl` 的平台，强度再大也继续变化 |
+| **v29** | **回落曲线改指数 `exp(-3|dd|/L)`，τ 0.45→0.35** | `1-smoothstep` 峰值处导数为 0 = 力长时间钉在最大值，观感"维持在最大很慢" |
+| **v30** | **指数 × 紧凑窗 `max(0,1-u²)`，`GW_TAIL_MAX` 1.5→1.0** | 纯指数尾巴无限长 + 球心有 13.5% 残余 → 草永远回不到原样 |
+| **v31** | **IRP 推力改为「环境倒伏量 × 3.0」，删掉固定 `GW_IRP_LEAN 0.87`** | 推力被 `windStrength` 二次放大 = 环境风的 6~7 倍（见 §3.5b） |
+| **v32** | **IRP 推力改成「格」为单位直接相加，只乘 `grassWeight`** | `windStrength` 里的 gust 噪声每帧在滚 → 推力抽搐（见 §3.5b） |
+
+三条铁律（改代码前先看）：
+
+1. **只加不改**：绝不 `mix` 掉光影包自己算的 `wave`。
+2. **只有连续量**：不要用逐 tick 的 `(cur - prev)` 当速度，不要用阈值切"动没动"。
+3. **回落必须"先快后慢"**：用指数，不要用峰值处导数为 0 的 smoothstep；
+   幅度也不许有硬平台（软膝，不是 `min`）。
+

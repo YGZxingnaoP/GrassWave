@@ -1,0 +1,90 @@
+# ────────────────────────────────────────────────────────────────
+#  GrassWave —— Fabric / Minecraft 模组 + BBS 风球插件
+#  仓库里只放"人和构建都需要"的东西；下面全部是本地生成物或 IDE 垃圾。
+# ────────────────────────────────────────────────────────────────
+
+# ── 本地依赖路径（含绝对路径，不进仓库；模板见 local.properties.example）
+local.properties
+
+# ── Gradle / Loom 构建产物
+build/
+.gradle/
+out/
+run/
+remappedSrc/
+*.hprof
+
+# Loom 的本地缓存与映射
+.loom-cache/
+loom-cache/
+.minecraft-dev/
+
+# ── 编译产物
+*.class
+*.jar
+*.zip
+# ……但 gradle wrapper 的 jar 必须进仓库
+!gradle/wrapper/gradle-wrapper.jar
+!local.properties.example
+
+# ── 反编译 / 中间产物
+*.log
+logs/
+crash-reports/
+debug/
+*.bak
+*.tmp
+*.orig
+*.rej
+*.old
+
+# ── IntelliJ IDEA / Android Studio
+.idea/
+*.iml
+*.ipr
+*.iws
+# 想共享代码风格可以手动放行这两行：
+# !.idea/codeStyles/
+# !.idea/inspectionProfiles/
+
+# ── Eclipse / VS Code
+.classpath
+.project
+.settings/
+bin/
+.vscode/
+!.vscode/settings.json.example
+
+# ── NetBeans
+nbproject/private/
+
+# ── Python（仓库里的辅助脚本）
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# ── macOS / Windows 垃圾
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# ── 编辑器临时文件
+*~
+*.swp
+*.swo
+.idea_modules/
+
+# ── 本仓库特有的临时文件（调试时留下的）
+_*.py
+_*.log
+_*.js
+_*.glsl
+irp_*.glsl
+tmp_*
