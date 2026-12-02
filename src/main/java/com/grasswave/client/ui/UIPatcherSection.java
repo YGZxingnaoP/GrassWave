@@ -14,29 +14,29 @@ import mchorse.bbs_mod.ui.utils.UI;
 import mchorse.bbs_mod.ui.utils.icons.Icons;
 
 import java.util.List;
+import java.util.Map;
 
 /**
- * 设置页里的光影补丁面板（**列表式**，抄 irlite 的 UIPatcherSection）。
- *
- * 以前的版本是「每个光影包一个按钮 + 每个补丁一个按钮」，包一多按钮就刷满整页。
- * 现在只有两个 {@link UILabelList}：
+ * 设置页里的光影补丁面板（列表式，抄 irlite 的 UIPatcherSection）。
  *
  * <pre>
- *   光影补丁器 v33                        [刷新] [打开目录]
- *   ┌ 源光影包 ────────────────────────────────┐
- *   │ ComplementaryUnbound_r5.9.3.zip          │   滚动列表（h=80）
- *   └─────────────────────────────────────────┘
- *   ┌ 补丁 ───────────────────────────────────┐
- *   │ Complementary 公共包 · 最低 r5.5+         │   （h=56）
- *   │ IterationRP 公共包 · 最低 v0.8.26         │
- *   └─────────────────────────────────────────┘
- *   目标 Complementary · 最低光影包版本 r5.5+（已验证 …）   ← 一行灰字
- *   [立即打补丁]
- *   结果：完成 …                                ← 成功绿 / 失败红
+ *   光影补丁 v33                          [刷新] [打开目录]
+ *   源包
+ *   ┌──────────────────────────────────────────┐
+ *   │ ComplementaryUnbound_r5.9.3.zip          │  滚动列表（h=80）
+ *   └──────────────────────────────────────────┘
+ *   补丁
+ *   ┌──────────────────────────────────────────┐
+ *   │ Complementary（最低 r5.5+）                │  （h=52）
+ *   │ IterationRP（最低 v0.8.26+）               │
+ *   └──────────────────────────────────────────┘
+ *   最低 r5.5+ · 已验证 r5.9.3 / r5.8.1
+ *   [一键补丁]
+ *   完成：xxx_GrassWave（光影菜单里选它）
  * </pre>
  *
- * 「最低支持版本」全部来自 .gw 头部的 {@code @name / @minpack / @tested}，
- * 改补丁内容不用改 Java。
+ * 文案原则：一屏看得完，不写长句；版本信息全部来自 .gw 头部的
+ * {@code @name / @minpack / @tested}，改补丁不用改 Java。
  */
 public final class UIPatcherSection {
     private static final int OK_COLOR = 0x55FF55;
@@ -54,7 +54,9 @@ public final class UIPatcherSection {
 
         options.add(header(rebuild));
 
-        /* ── 源光影包 ───────────────────────────────────────────── */
+        /* ── 源包 ──────────────────────────────────────────────── */
+        options.add(UI.label(IKey.constant("源包")));
+
         UILabelList<String> packs = new UILabelList<>((list) -> {
             if (!list.isEmpty()) {
                 PatchSelection.pack(list.get(0).value);
@@ -76,12 +78,14 @@ public final class UIPatcherSection {
         }
 
         if (names.isEmpty()) {
-            packs.emptyState(IKey.constant("shaderpacks 目录里没有光影包"));
+            packs.emptyState(IKey.constant("shaderpacks 里没有光影包"));
         }
 
         options.add(packs);
 
         /* ── 补丁 ──────────────────────────────────────────────── */
+        options.add(UI.label(IKey.constant("补丁")));
+
         UILabelList<String> patches = new UILabelList<>((list) -> {
             if (!list.isEmpty()) {
                 PatchSelection.patch(list.get(0).value);
@@ -90,7 +94,7 @@ public final class UIPatcherSection {
         });
 
         patches.background();
-        patches.h(56);
+        patches.h(52);
 
         for (String name : Patcher.PATCHES) {
             patches.add(IKey.constant(Patcher.label(name)), name);
@@ -99,13 +103,13 @@ public final class UIPatcherSection {
         patches.setCurrentValue(PatchSelection.patch());
         options.add(patches);
 
-        /* ── 目标 / 最低支持版本 ──────────────────────────────── */
+        /* ── 版本信息（一行） ──────────────────────────────────── */
         metaLabel = new UIText(IKey.constant("")).color(META_COLOR, true);
         options.add(metaLabel);
         updateMeta();
 
-        /* ── 执行 ──────────────────────────────────────────────── */
-        options.add(UI.row(3, 0, 20, new UIButton(IKey.constant("立即打补丁"), (b) -> {
+        /* ── 一键补丁 ──────────────────────────────────────────── */
+        options.add(UI.row(3, 0, 20, new UIButton(IKey.constant("一键补丁"), (b) -> {
             String result = Patcher.patch(PatchSelection.pack(), PatchSelection.patch());
 
             PatchSelection.status(result);
@@ -121,40 +125,35 @@ public final class UIPatcherSection {
         setStatus(PatchSelection.status());
     }
 
-    /** 一行灰字：这个补丁打给谁、最低支持到哪个光影包版本、在哪些版本上验证过。 */
+    /** 一行灰字：这个补丁最低支持到哪个版本、在哪些版本上验证过（版本对不上时变红）。 */
     private static void updateMeta() {
         if (metaLabel == null) {
             return;
         }
 
-        String patch = PatchSelection.patch();
         String pack = PatchSelection.pack();
 
         if (pack.isEmpty()) {
-            setMeta("先在下面的列表里选一个源光影包（不会改它，只会复制一份加后缀的副本）。", META_COLOR);
+            setMeta("先选源包（只复制，不改原包）", META_COLOR);
 
             return;
         }
 
-        java.util.Map<String, String> info = Patcher.describe(patch);
-        StringBuilder sb = new StringBuilder();
-
-        sb.append("补丁 v").append(info.getOrDefault("version", "?"));
-        sb.append(" · 目标 ").append(info.getOrDefault("target", "?"));
-        sb.append(" · 最低光影包版本 ").append(info.getOrDefault("minpack", "?"));
+        Map<String, String> info = Patcher.describe(PatchSelection.patch());
+        StringBuilder sb = new StringBuilder("最低 ").append(info.getOrDefault("minpack", "?"));
 
         String tested = info.get("tested");
 
-        if (tested != null) {
-            sb.append("（已验证：").append(tested).append("）");
+        if (tested != null && !tested.isEmpty()) {
+            sb.append(" · 已验证 ").append(tested);
         }
 
         int existing = Patcher.existingVersion(pack);
 
         if (existing == -1) {
-            setMeta(sb + "\n已有同名副本但没有版本标记，建议重新打一次。", ERR_COLOR);
+            setMeta(sb + " · 旧副本无版本标记，建议重打", ERR_COLOR);
         } else if (existing > 0 && existing != Patcher.VERSION) {
-            setMeta(sb + "\n副本是 v" + existing + "（旧），请重新打补丁。", ERR_COLOR);
+            setMeta("副本是 v" + existing + "，请重打", ERR_COLOR);
         } else {
             setMeta(sb.toString(), META_COLOR);
         }
@@ -172,7 +171,7 @@ public final class UIPatcherSection {
 
         boolean ok = text.startsWith("完成");
 
-        statusLabel.text(IKey.constant(text.isEmpty() ? "（还没打过补丁）" : "结果：" + text));
+        statusLabel.text(IKey.constant(text.isEmpty() ? "还没打过" : text));
         statusLabel.color(ok ? OK_COLOR : ERR_COLOR, true);
     }
 
@@ -183,16 +182,16 @@ public final class UIPatcherSection {
             }
         });
 
-        refresh.tooltip(IKey.constant("重新扫描 shaderpacks 目录"));
+        refresh.tooltip(IKey.constant("刷新列表"));
 
         UIIcon folder = new UIIcon(Icons.FOLDER, (b) -> openFolder());
-        folder.tooltip(IKey.constant("打开 shaderpacks 目录"));
+        folder.tooltip(IKey.constant("打开目录"));
 
         UIElement row = new UIElement();
 
         row.row(4).preferred(0).height(18);
 
-        UILabel title = UI.label(IKey.constant("光影补丁器 v" + Patcher.VERSION), 18);
+        UILabel title = UI.label(IKey.constant("光影补丁 v" + Patcher.VERSION), 18);
 
         title.labelAnchor(0.0F, 0.5F);
 

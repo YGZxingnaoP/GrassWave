@@ -5,7 +5,7 @@ import struct
 import zlib
 
 W = H = 16
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    'src', 'main', 'resources', 'assets', 'grasswave', 'textures', 'icons', 'wind_sphere.png')
 
 CX = CY = 7.5

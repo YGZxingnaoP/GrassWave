@@ -10,10 +10,10 @@ import os
 import re
 import zipfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-PATCHES = os.path.join(HERE, "src", "main", "resources", "assets", "grasswave", "patches")
-JAVA_SRC = os.path.join(HERE, "src", "main", "java", "com", "grasswave")
+HERE = os.path.dirname(os.path.abspath(__file__))          # tools/
+ROOT = os.path.dirname(HERE)                               # 项目根
+PATCHES = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave", "patches")
+JAVA_SRC = os.path.join(ROOT, "src", "main", "java", "com", "grasswave")
 # 已安装的 jar（本机产物，不在仓库里）。优先环境变量 GRASSWAVE_MODS 指向的 mods 目录。
 _MODS = (os.environ.get("GRASSWAVE_MODS") or "").strip().strip('"').strip("'")
 JAR = (os.path.join(_MODS, "GrassWave-1.0.0.jar") if _MODS and os.path.isdir(_MODS)

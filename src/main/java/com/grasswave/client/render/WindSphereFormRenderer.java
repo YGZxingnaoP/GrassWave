@@ -2,11 +2,14 @@ package com.grasswave.client.render;
 
 import com.grasswave.client.GrassWaveSettings;
 import com.grasswave.form.WindSphereForm;
+import mchorse.bbs_mod.BBSModClient;
 import mchorse.bbs_mod.forms.FormUtilsClient;
 import mchorse.bbs_mod.forms.renderers.FormRenderer;
 import mchorse.bbs_mod.forms.renderers.FormRenderType;
 import mchorse.bbs_mod.forms.renderers.FormRenderingContext;
+import mchorse.bbs_mod.graphics.texture.Texture;
 import mchorse.bbs_mod.ui.framework.UIContext;
+import mchorse.bbs_mod.ui.utils.icons.Icon;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.VertexConsumer;
@@ -127,6 +130,45 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
 
     @Override
     protected void renderInUI(UIContext context, int x1, int y1, int x2, int y2) {
-        /* 缩略图留空（Form 图标已经够区分了） */
+        /* 表单项列表里那一格画什么，走的是这条路：
+           FormCellRenderer.render() → FormUtilsClient.renderPreview() → FormRenderer.renderInUI()。
+           **不是** Form.getIcon()（那个只用在状态栏之类的地方），所以这里不画 → 格子就是空白。
+
+           画法照 irlite 的 AbstractLightFormRenderer.renderInUI()：把 jar 里的 16×16 图标
+           按格子大小居中贴上去。icon.textureW/H 必须是 16（Icon 的 5 参数构造器默认 256，
+           UV 会只取到左上 1 像素 → 全透明 → 看起来"没有图标"）。 */
+        int cw = x2 - x1;
+        int ch = y2 - y1;
+
+        if (cw <= 0 || ch <= 0) {
+            return;
+        }
+
+        Icon icon = WindSphereForm.ICON;
+        Texture texture = BBSModClient.getTextures().getTexture(icon.texture);
+
+        if (texture == null) {
+            return;
+        }
+
+        /* 上限 40：16×16 的图标用 GL_NEAREST 放大到整格会变成一块糊掉的色块，
+           留点留白反而更像"图标"（irlite 也是居中 + 留白）。 */
+        int size = Math.min(Math.min(cw, ch) - 6, 40);
+
+        if (size < 12) {
+            size = Math.min(cw, ch);
+        }
+
+        if (size <= 0) {
+            return;
+        }
+
+        float ix = x1 + (cw - size) / 2.0F;
+        float iy = y1 + (ch - size) / 2.0F;
+
+        context.batcher.texturedBox(
+            texture, 0xFFFFFFFF, ix, iy, size, size,
+            icon.x, icon.y, icon.x + icon.w, icon.y + icon.h, icon.textureW, icon.textureH
+        );
     }
 }

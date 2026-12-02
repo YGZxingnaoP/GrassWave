@@ -11,7 +11,7 @@ import sys
 import tempfile
 import zipfile
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根（本脚本在 tools/ 里）
 PATCH_DIR = os.path.join(BASE, 'src', 'main', 'resources', 'assets', 'grasswave', 'patches')
 JAVA_PATCHER = os.path.join(BASE, 'src', 'main', 'java', 'com', 'grasswave', 'client', 'patch', 'Patcher.java')
 def _find_packs():

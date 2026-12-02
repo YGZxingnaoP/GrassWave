@@ -1,7 +1,7 @@
 @target Complementary
-@name Complementary 公共包（Unbound / Reimagined）
+@name Complementary
 @minpack r5.5+
-@tested ComplementaryUnbound r5.9.3 / ComplementaryReimagined r5.8.1
+@tested r5.9.3 / r5.8.1
 @version 33
 
 @file shaders/lib/misc/windControl.glsl

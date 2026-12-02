@@ -1,7 +1,6 @@
 @target IterationRP
-@name IterationRP 公共包（全局风向 + 风球）
+@name IterationRP
 @minpack v0.8.26+
-@tested IterationRP-Shaders-All-Versions-v0.8.26
 @version 33
 
 @file shaders/Lib/IndividualFunctions/WindControl.glsl

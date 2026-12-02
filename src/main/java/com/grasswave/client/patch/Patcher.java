@@ -111,11 +111,11 @@ public final class Patcher {
     /** 用玩家选的源包 + 补丁生成副本，返回状态字符串。 */
     public static String patch(String sourceName, String patchResource) {
         if (sourceName == null || sourceName.isEmpty()) {
-            return "未选择光影包";
+            return "先选源包";
         }
 
         if (patchResource == null || patchResource.isEmpty()) {
-            return "未选择补丁";
+            return "先选补丁";
         }
 
         if (!isSafeName(sourceName)) {
@@ -155,7 +155,7 @@ public final class Patcher {
                 deleteRecursively(dst);
 
                 String detail = misses.get(0) + (misses.size() > 1 ? " 等 " + misses.size() + " 处" : "");
-                String status = "补丁不适用（已删除副本）: " + detail;
+                String status = "不适用（已删副本）：" + detail;
 
                 System.out.println(GrassWaveClient.LOG + "patcher: " + status);
                 misses.forEach(m -> System.out.println(GrassWaveClient.LOG + "  miss: " + m));
@@ -168,7 +168,7 @@ public final class Patcher {
                 ("GrassWave patch v" + VERSION + "\npatch " + patchResource + "\nfrom " + sourceName + "\n").getBytes(StandardCharsets.UTF_8)
             );
 
-            String status = "完成: " + dst.getFileName() + "（去光影菜单里选它）";
+            String status = "完成：" + dst.getFileName() + "（光影菜单里选它）";
 
             System.out.println(GrassWaveClient.LOG + "patcher: " + status);
 
@@ -493,8 +493,9 @@ public final class Patcher {
     }
 
     /**
-     * 列表里显示的一行字：补丁名 + 支持的最低光影包版本。
-     * 数据全部来自 .gw 头部的 {@code @name / @minpack}，改补丁不用改 Java。
+     * 列表里显示的一行字：补丁名 + 支持的最低光影包版本，例如
+     * {@code Complementary（最低 r5.5+）}。数据来自 .gw 头部的 {@code @name / @minpack}，
+     * 改补丁不用改 Java。
      */
     public static String label(String resource) {
         Map<String, String> info = describe(resource);
@@ -505,6 +506,6 @@ public final class Patcher {
             name = resource;
         }
 
-        return minpack == null ? name : name + " · 最低 " + minpack;
+        return minpack == null ? name : name + "（最低 " + minpack + "）";
     }
 }
