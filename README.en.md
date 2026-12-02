@@ -100,8 +100,9 @@ To make it move, keyframe the sphere itself (position / radius) — growing the 
 | IterationRP (public build) | `iterationrp.gw` | **v0.8.26+** | v0.8.26 |
 
 * **It matches the pack's internals, not its name**: the patcher does exact, character-for-character anchor matching inside fixed relative paths, so **renaming the pack (or the zip) can never break matching**.
+* **It coexists with other patches**: it only replaces a **handful of fixed lines** and adds two self-contained files — it never rewrites a whole shader. A Complementary that is already IRLights-patched patches fine (all 10 anchors hit in testing), and IRLights' IterationRP patch only touches `lang/en_us.lang`, `shaders.properties` and the `_FS` programs, never the foliage files we edit — so the two stack (**IRLights first, then this patch**).
 * Try it on newer versions too: if even one anchor misses, the patcher **deletes the copy** and tells you which line it was — it never leaves a pack that looks fine but is only half patched.
-* Packs that already carry somebody else's patch (e.g. an IterationRP that was already IRLights-patched) have different anchors and will be rejected + deleted. Use the **original public pack**.
+* Only two kinds of packs fail: ① ones that are already a `*_GrassWave` copy (pick the source pack instead); ② ones whose foliage code was already rewritten by a **similar** mod (e.g. the old `GrassWaving-test` variant) — those lines no longer exist. In that case it deletes the copy and names the missing line; for IterationRP use the **original public pack**.
 
 ---
 
