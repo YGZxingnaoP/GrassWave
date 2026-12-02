@@ -29,6 +29,8 @@ public final class GrassWaveL10n {
 
         value(l10n, "show_guides", "显示线框球",
             "在编辑器和场景里画出风球的线框，方便对准球心");
+        value(l10n, "follow_irl_visibility", "参考线跟随 Cubed 的 IRL 开关",
+            "开启时，参考线还会跟随 BBS Cubed 右键菜单里的「IRL」开关；关掉则只认上面的「显示线框球」。没装 Cubed 时这项无效");
         value(l10n, "max_spheres", "风球数量上限",
             "同时生效的风球数量（0 = 关闭）。光影端最多 8 个，超出的按离相机最近的保留");
     }

@@ -187,7 +187,7 @@ You need **JDK 17** plus local BBS / Iris jars (not distributed with the repo): 
 gradlew remapJar
 ```
 
-The artifact lands in `build/libs/grasswave-1.0.0.jar`; drop it into `mods/`.
+The artifact lands in `build/libs/grasswave-1.0.1.jar`; drop it into `mods/`.
 
 Environment: **Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 
@@ -208,6 +208,9 @@ python tools/annotate_shots.py     # regenerate the annotated tutorial images in
 3. The patch hooks the shaderpack's **existing** foliage branches (vanilla materials / `mc_Entity`). Plants added by mods or resource packs that don't use those branches won't move.
 4. IterationRP ships with plant waving disabled; the patch **forces `WAVING_PLANTS` on** (otherwise the injected code isn't even compiled). `SHADOW_WAVING_PLANTS` stays off by default.
 5. The patcher **does not reload the shader** for you — select the new pack in the shader menu afterwards.
+6. The wind-sphere guides (3 rings + 3 axes) follow GrassWave's `show_guides`; they can optionally follow
+   **BBS Cubed**'s "IRL" visibility toggle (`follow_irl_visibility`, on by default). Turn it off and only
+   GrassWave's own switch matters; with Cubed absent the option has no effect.
 
 ---
 

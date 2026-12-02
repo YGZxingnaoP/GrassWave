@@ -16,8 +16,8 @@ PATCHES = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave", 
 JAVA_SRC = os.path.join(ROOT, "src", "main", "java", "com", "grasswave")
 # 已安装的 jar（本机产物，不在仓库里）。优先环境变量 GRASSWAVE_MODS 指向的 mods 目录。
 _MODS = (os.environ.get("GRASSWAVE_MODS") or "").strip().strip('"').strip("'")
-JAR = (os.path.join(_MODS, "GrassWave-1.0.0.jar") if _MODS and os.path.isdir(_MODS)
-       else os.path.join(ROOT, "mods", "GrassWave-1.0.0.jar"))
+JAR = (os.path.join(_MODS, "GrassWave-1.0.1.jar") if _MODS and os.path.isdir(_MODS)
+       else os.path.join(ROOT, "mods", "GrassWave-1.0.1.jar"))
 
 GW = {
     "Complementary": os.path.join(PATCHES, "complementary.gw"),

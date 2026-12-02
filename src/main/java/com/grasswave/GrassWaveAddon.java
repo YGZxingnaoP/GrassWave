@@ -25,8 +25,9 @@ public class GrassWaveAddon implements BBSAddonMod {
         event.register(Icons.SPHERE, "grasswave", (builder) -> {
             builder.category("general", Icons.SPHERE);
 
-            /* 只留两个开关；光影包 / 补丁 / 结果都在下面的补丁面板列表里选（见 UIPatcherSection）。 */
+            /* 只留三个开关；光影包 / 补丁 / 结果都在下面的补丁面板列表里选（见 UIPatcherSection）。 */
             GrassWaveSettings.showGuides = builder.getBoolean("show_guides", true);
+            GrassWaveSettings.followIrl = builder.getBoolean("follow_irl_visibility", true);
             GrassWaveSettings.maxSpheres = builder.getInt("max_spheres", WaveRegistry.MAX);
         });
     }

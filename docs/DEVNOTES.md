@@ -10,7 +10,7 @@
 
 BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公共光影包补丁器。
 
-**当前版本：v33**　交付物：`mods/GrassWave-1.0.0.jar`（已安装）
+**当前版本：v33**　交付物：`mods/GrassWave-1.0.1.jar`（已安装）
 
 
 ### v33 这次改了什么（先看这里）
@@ -19,9 +19,18 @@ BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公�
 |---|---|---|
 | 1 | 设置页的补丁按钮太多（每个光影包一个按钮） | 改成 **两个列表**（源包 / 补丁）+ 一个 **「一键补丁」** 按钮，抄 irlite 的 `UILabelList` 方案，见 `UIPatcherSection` |
 | 2 | 看不出补丁支持到哪个版本 | `.gw` 头部加 `@minpack` / `@tested`，列表里直接显示「Complementary（最低 r5.5+）」 |
-| 3 | 设置页内容冗杂 | 只留 `显示线框球` / `风球数量上限` 两个开关；源包/补丁/结果搬进补丁面板（存 `config/grasswave/patcher.txt`） |
+| 3 | 设置页内容冗杂 | 只留 `显示线框球` / `参考线跟随 Cubed 的 IRL 开关`(v1.0.1) / `风球数量上限` 三个开关；源包/补丁/结果搬进补丁面板（存 `config/grasswave/patcher.txt`） |
 | 4 | 风球在**伪装 / 表单列表**里没有图标 | 两个原因：① `FormCellRenderer` 走的是 `renderPreview() → FormRenderer.renderInUI()`（**不是** `getIcon()`），而我们的 `renderInUI` 写的是"缩略图留空"→ 格子永远空白；② `Icon` 的 5 参数构造器把 `textureW/H` 默认成 256 → UV 只取到 16×16 贴图的**左上 1 像素（alpha=0）**。现在 `renderInUI` 把图标居中画进格子（上限 40px），构造器传满 8 个参数 |
 | 5 | **IRP 全局风向抽搐、拉伸和 comp 差很多**（风球正常） | 见 §3.1b：① 风向不再参与噪声采样坐标 ② 倒伏量按「格」直接加、不乘 `windStrength` ③ 删掉 `cos(|倒伏|*2)` 那个把草压矮半格的竖直项 |
+
+### v1.0.1 改了什么（**纯 Java 侧，`.gw` 与 `Patcher.VERSION` 都没动 → 不需要重打补丁**）
+
+| # | 问题 | 修法 |
+|---|---|---|
+| 1 | 参考线太细（照抄 irlite 的 `clamp(r*0.0025, 0.002, 0.009)`） | irlite 的灯半径只有 0.5~2，风球默认 3、常用 1~10。改成 `clamp(r*0.0055, 0.008, 0.05)`（约 2 倍粗，5 格距离上从 1.1px → 2.5px） |
+| 2 | **Iris 开着世界着色器时参考线完全看不见** | 加 `WindSphereGuideOverlay` + `GameRendererGuideMixin`：`renderWorld` 之前排队、`render()` 里 renderWorld 返回后重新绑主 framebuffer 再画（照 irlite 的 `WorldLightGuideOverlay`） |
+| 3 | **球参考线有一根轴戳到球外面、球里却没有 Z 轴** | `Draw.fillBoxTo` 的 `Angle.angle` yaw/pitch 约定会把方向的 **Z 分量镜像**（实际方向是 `(x,y,−z)/len`）→ 自己发顶点画方管（`WindSphereGuideRenderer.axis()`）。详见 `docs/DESIGN-windbox.md` §13.4 |
+| 4 | 设置项 `follow_irl_visibility` 显示成裸键名；风球面板缺「壳层厚度」 | 补 l10n 键（`<config>.config.<category>.<valueId>`）＋ 面板补一行 trackpad（`form.shell` 一直都在、一直进 shader，只是没入口） |
 
 **风球图标为什么以前是空的（两处都要改，只改一处没用）**
 
@@ -47,6 +56,7 @@ BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公�
 | 检查补丁完整性 | `python verify_patch.py`（应 10/10/10/12 ok，0 miss） |
 | 检查两份包是否同步 | `python check_both_packs.py`（应 68 项全过，含已安装的 jar） |
 | 看效果示意 | 打开 `wind_demo.html`（浏览器直接打开，无依赖）——对比「指数回落 vs smoothstep 钉住峰值」 |
+| 看**风箱（区域定向风）**的设计 | `docs/DESIGN-windbox.md`（含两份补丁的精确锚点、uniform 契约、参考代码索引、踩坑记录） |
 
 > 两个检查脚本路径都相对脚本自身解析，**在项目根目录或在 grasswave 里跑都可以**。
 
@@ -60,7 +70,7 @@ BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公�
 | | 光影包本身（`shaderpacks/`，属第三方，请自行下载） |
 
 **目录体积**：源码 + 脚本只有 0.1 MB；`.gradle/` + `build/` 占 56.6 MB，全是可再生成的构建缓存，
-要腾空间可以直接删（`mods\GrassWave-1.0.0.jar` 已经装好，删了不影响游戏，只是下次编译要重下依赖）。
+要腾空间可以直接删（`mods\GrassWave-1.0.1.jar` 已经装好，删了不影响游戏，只是下次编译要重下依赖）。
 
 进游戏后按 **§7 的顺序**验证，不要凭感觉。
 
@@ -105,9 +115,12 @@ grasswave/                                  ← 仓库根（Fabric 1.20.1 + bbs 
    │  ├─ GrassWaveClientAddon.java          bbs-client-addon 入口：L10n / 分类 / 编辑器 / 每帧收集
    │  ├─ form/WindSphereForm.java           radius / strength / falloff / shell
    │  ├─ wave/WaveRegistry.java             每帧重建的球数据（相机相对 float）
-   │  ├─ client/GrassWaveSettings.java      设置项静态引用（只剩两个开关）
+   │  ├─ client/GrassWaveSettings.java      设置项静态引用（show_guides / follow_irl_visibility / max_spheres）
    │  ├─ client/wave/FilmWindCollector.java 从 film 的 actor 实体取球心
-   │  ├─ client/render/WindSphereFormRenderer.java  只画线框球
+   │  ├─ client/compat/CubedCompat.java     反射读 BBS Cubed 的 isIrlVisible()（缺类/异常 → true）
+   │  ├─ client/render/WindSphereFormRenderer.java  可见性判定 + 图标 + 转交参考线
+   │  ├─ client/render/WindSphereGuideRenderer.java 参考线几何（48 段环带 + fillBoxTo 方管）
+   │  ├─ client/render/WindSphereGuideOverlay.java  Iris 开启时延后到 renderWorld 之后回放
    │  ├─ client/ui/UIWindSphereForm.java            form 编辑页
    │  ├─ client/ui/UIWindSphereFormPanel.java       半径/强度/壳体锐度
    │  ├─ client/ui/WindSphereFormSection.java       表单列表里的「风球」分类
@@ -116,18 +129,20 @@ grasswave/                                  ← 仓库根（Fabric 1.20.1 + bbs 
    │  ├─ client/patch/PatchSelection.java           选中的包/补丁（config/grasswave/patcher.txt）
    │  └─ mixin/
    │     ├─ CustomUniformsBuilderMixin.java  往 CustomUniforms 里塞 65 个 uniform
+   │     ├─ GameRendererGuideMixin.java      参考线的帧边界（beginFrame / flush），抄 irlite
    │     └─ UISettingsOverlayPanelMixin.java 把 UIPatcherSection 挂进设置页
    └─ resources/assets/grasswave/
       ├─ textures/icons/wind_sphere.png
       └─ patches/{complementary.gw, iterationrp.gw}
 ```
 
-**只剩 2 个 mixin**，因为这两件事官方 API 覆盖不到（IRLights 也只能这么做）：
+**只剩 3 个 mixin**，因为这三件事官方 API 覆盖不到（IRLights 也只能这么做）：
 
 | mixin | 为什么必须 |
 |---|---|
 | `CustomUniformsBuilderMixin` | 往 Iris 自定义 uniform 里塞值，BBS 自己也是这么干的 |
 | `UISettingsOverlayPanelMixin` | 设置页里插自定义 UI（按钮/列表），无 API |
+| `GameRendererGuideMixin` | Iris 世界里参考线必须在 `renderWorld` **之后**画，BBS/IRL 都没有"帧末尾"事件（`require = 0`，注不上就退化成立刻画） |
 
 其余全部走 BBS 官方事件（`bbs-client-addon` 入口，`@Subscribe`）：
 `RegisterL10nEvent` / `RegisterFormSectionsEvent` / `RegisterFormEditorsEvent` / `FilmEvents.RENDER_AFTER`。
@@ -724,7 +739,7 @@ export JAVA_HOME=/path/to/jdk17        # 需要 JDK 17
 ./gradlew remapJar                     # Windows: gradlew.bat remapJar
 ```
 
-产物在 `build/libs/grasswave-1.0.0.jar`，复制到 `mods/` 即可。
+产物在 `build/libs/grasswave-1.0.1.jar`，复制到 `mods/` 即可。
 
 - 只跑 `jar` 不会更新 `build\libs`（Loom 里最终产物由 `remapJar` 产出）。
 - 编译时只有一条 unchecked 警告（Iris API 泛型擦除），没有错误。

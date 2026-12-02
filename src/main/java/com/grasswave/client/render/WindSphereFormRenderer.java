@@ -3,129 +3,105 @@ package com.grasswave.client.render;
 import com.grasswave.client.GrassWaveSettings;
 import com.grasswave.form.WindSphereForm;
 import mchorse.bbs_mod.BBSModClient;
-import mchorse.bbs_mod.forms.FormUtilsClient;
+import mchorse.bbs_mod.client.BBSRendering;
 import mchorse.bbs_mod.forms.renderers.FormRenderer;
 import mchorse.bbs_mod.forms.renderers.FormRenderType;
 import mchorse.bbs_mod.forms.renderers.FormRenderingContext;
 import mchorse.bbs_mod.graphics.texture.Texture;
 import mchorse.bbs_mod.ui.framework.UIContext;
 import mchorse.bbs_mod.ui.utils.icons.Icon;
-import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.client.render.RenderLayer;
-import net.minecraft.client.render.VertexConsumer;
-import net.minecraft.client.render.VertexConsumerProvider;
-import org.joml.Matrix4f;
+import mchorse.bbs_mod.utils.colors.Color;
+import net.minecraft.client.util.math.MatrixStack;
 
 /**
  * 风球渲染器。
  *
  * 风球本身没有几何体，它的作用全在 shader 里（数据由 FilmWindCollector 每帧提交）。
- * 这里只负责一件事：在编辑预览和场景里画出线框球，方便对准球心。
+ * 这里只负责一件事：画出参考线球（3 环 + 3 方管轴），方便对准球心 / 看半径。
+ *
+ * 参考线的画法与可见性与 irlite 的灯参考线完全一致（v1.0.1 起）：
+ *   - 几何走 {@link WindSphereGuideRenderer}（48 段环带 + fillBoxTo 方管，有厚度）；
+ *   - Iris 世界着色器开启时，延后到 renderWorld 之后由 {@link WindSphereGuideOverlay} 回放，
+ *     否则会被 composite 覆盖 —— 这正是 v1.0.0「开着光影就看不见线」的原因；
+ *   - 阴影 pass 不画（否则会往 shader 的 shadow map 里塞几何）。
  *
  * 早期版本还在这里通过渲染矩阵提交球心，那是"球跟视角乱跳"的根源，已经彻底删掉。
  */
 public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
-    private static final int SEGMENTS = 64;
-
     public WindSphereFormRenderer(WindSphereForm form) {
         super(form);
     }
 
     @Override
     protected void render3D(FormRenderingContext context) {
+        if (context == null || context.stack == null) {
+            return;
+        }
+
         if (!GrassWaveSettings.guides()) {
             return;
         }
 
-        if (context.type != FormRenderType.PREVIEW && context.type != FormRenderType.ENTITY) {
-            return;
-        }
-
         try {
-            this.drawGuide(context);
+            /* 阴影 pass：画进去会污染 shadow map */
+            if (BBSRendering.isIrisShadowPass()) {
+                return;
+            }
+
+            /* picking（stencil/拾取）pass 不画；本模组不做拖拽手柄 */
+            if (context.isPicking()) {
+                return;
+            }
+
+            boolean editor = context.type == FormRenderType.PREVIEW || context.modelRenderer || context.ui;
+
+            if (editor) {
+                /* 编辑预览不看 Cubed 开关，否则在 Cubed 里关掉 IRL 后就再也调不了风球了 */
+                if (this.form.radius.get() > 0.01F) {
+                    this.guide(context, false);
+                }
+
+                return;
+            }
+
+            if (context.type != FormRenderType.ENTITY && context.type != FormRenderType.MODEL_BLOCK) {
+                return;
+            }
+
+            if (GrassWaveSettings.guideVisible(this.form)) {
+                this.guide(context, true);
+            }
         } catch (Throwable ignored) {
-            /* 线框是纯装饰，画失败不能影响正常渲染 */
+            /* 参考线是纯装饰，画失败不能影响正常渲染 */
         }
     }
 
-    private void drawGuide(FormRenderingContext context) {
+    /**
+     * @param world true = 世界里的线（Iris 开着要延后到 renderWorld 之后画）
+     */
+    private void guide(FormRenderingContext context, boolean world) {
         float radius = this.form.radius.get();
 
         if (radius <= 0.01F) {
             return;
         }
 
-        boolean intake = this.form.strength.get() < 0.0F;
+        Color color = this.guideColor();
+        MatrixStack stack = context.stack;
 
-        float r = intake ? 1.0F : 0.45F;
-        float g = intake ? 0.45F : 0.80F;
-        float b = intake ? 0.35F : 1.0F;
-
-        Matrix4f m = context.stack.peek().getPositionMatrix();
-        VertexConsumerProvider provider = FormUtilsClient.getProvider();
-
-        if (provider == null) {
+        /* 与 IRL 的 renderGuide() 同一句：defer 成功就别当场画 */
+        if (world && WindSphereGuideOverlay.defer(stack, color, radius)) {
             return;
         }
 
-        VertexConsumer buf = provider.getBuffer(RenderLayer.getLines());
-
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-        RenderSystem.disableCull();
-        RenderSystem.disableDepthTest();
-        RenderSystem.depthMask(false);
-
-        try {
-            this.circle(buf, m, radius, 0, r, g, b);
-            this.circle(buf, m, radius, 1, r, g, b);
-            this.circle(buf, m, radius, 2, r, g, b);
-
-            float ax = 0.35F;
-
-            this.line(buf, m, -radius, 0, 0, radius, 0, 0, r, g, b, ax);
-            this.line(buf, m, 0, -radius, 0, 0, radius, 0, r, g, b, ax);
-            this.line(buf, m, 0, 0, -radius, 0, 0, radius, r, g, b, ax);
-        } finally {
-            RenderSystem.depthMask(true);
-            RenderSystem.enableDepthTest();
-            RenderSystem.enableCull();
-            RenderSystem.disableBlend();
-        }
+        WindSphereGuideRenderer.renderPointSphere(stack, color, radius);
     }
 
-    /** axis: 0 = XZ 平面, 1 = XY, 2 = YZ */
-    private void circle(VertexConsumer buf, Matrix4f m, float radius, int axis, float r, float g, float b) {
-        float alpha = 0.55F;
-
-        for (int i = 0; i < SEGMENTS; i++) {
-            float a0 = (float) (i * Math.PI * 2.0 / SEGMENTS);
-            float a1 = (float) ((i + 1) * Math.PI * 2.0 / SEGMENTS);
-
-            float x0, y0, z0, x1, y1, z1, nx, ny, nz;
-
-            if (axis == 0) {
-                x0 = (float) Math.cos(a0) * radius; z0 = (float) Math.sin(a0) * radius; y0 = 0.0F;
-                x1 = (float) Math.cos(a1) * radius; z1 = (float) Math.sin(a1) * radius; y1 = 0.0F;
-                nx = 0.0F; ny = 1.0F; nz = 0.0F;
-            } else if (axis == 1) {
-                x0 = (float) Math.cos(a0) * radius; y0 = (float) Math.sin(a0) * radius; z0 = 0.0F;
-                x1 = (float) Math.cos(a1) * radius; y1 = (float) Math.sin(a1) * radius; z1 = 0.0F;
-                nx = 0.0F; ny = 0.0F; nz = 1.0F;
-            } else {
-                y0 = (float) Math.sin(a0) * radius; z0 = (float) Math.cos(a0) * radius; x0 = 0.0F;
-                y1 = (float) Math.sin(a1) * radius; z1 = (float) Math.cos(a1) * radius; x1 = 0.0F;
-                nx = 1.0F; ny = 0.0F; nz = 0.0F;
-            }
-
-            buf.vertex(m, x0, y0, z0).color(r, g, b, alpha).normal(nx, ny, nz).next();
-            buf.vertex(m, x1, y1, z1).color(r, g, b, alpha).normal(nx, ny, nz).next();
-        }
-    }
-
-    private void line(VertexConsumer buf, Matrix4f m, float x0, float y0, float z0, float x1, float y1, float z1, float r, float g, float b, float alpha) {
-        buf.vertex(m, x0, y0, z0).color(r, g, b, alpha).normal(0.0F, 1.0F, 0.0F).next();
-        buf.vertex(m, x1, y1, z1).color(r, g, b, alpha).normal(0.0F, 1.0F, 0.0F).next();
+    /** 吸入（strength < 0）= 橙红，吹出（>= 0）= 青蓝 */
+    private Color guideColor() {
+        return this.form.strength.get() < 0.0F
+            ? new Color(1.00F, 0.45F, 0.35F)
+            : new Color(0.45F, 0.80F, 1.00F);
     }
 
     @Override

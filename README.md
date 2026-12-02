@@ -184,7 +184,7 @@ Java 每帧把离相机最近的 8 个球推成 65 个 uniform（`wave{i}X/Y/Z/R
 gradlew remapJar
 ```
 
-产物在 `build/libs/grasswave-1.0.0.jar`，丢进 `mods/` 即可。
+产物在 `build/libs/grasswave-1.0.1.jar`，丢进 `mods/` 即可。
 
 环境：**Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 
@@ -205,6 +205,8 @@ python tools/annotate_shots.py     # 重新生成 docs/images 里的教学图（
 3. 补丁作用在光影包**原有**的植被分支上（原版材质 / `mc_Entity`）；模组或资源包自定义的植物如果不走这套分支，不会被吹动。
 4. `IterationRP` 默认是关着植被摆动的，补丁会**强制打开** `WAVING_PLANTS`（否则注入的代码不进编译）；`SHADOW_WAVING_PLANTS` 保持默认关闭。
 5. 补丁器**不会**自动重载光影，打完之后自己去光影菜单里选一次。
+6. 风球参考线（3 环 + 3 轴）跟随 GrassWave 的 `show_guides`；可选联动 **BBS Cubed** 的「IRL」可见性开关
+   （`follow_irl_visibility`，默认开）。关掉它就只认 GrassWave 自己的开关；没装 Cubed 时这一项没有任何作用。
 
 ---
 
