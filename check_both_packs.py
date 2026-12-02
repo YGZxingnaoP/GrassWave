@@ -14,7 +14,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PATCHES = os.path.join(HERE, "src", "main", "resources", "assets", "grasswave", "patches")
 JAVA_SRC = os.path.join(HERE, "src", "main", "java", "com", "grasswave")
-JAR = os.path.join(ROOT, "mods", "GrassWave-1.0.0.jar")
+# 已安装的 jar（本机产物，不在仓库里）。优先环境变量 GRASSWAVE_MODS 指向的 mods 目录。
+_MODS = (os.environ.get("GRASSWAVE_MODS") or "").strip().strip('"').strip("'")
+JAR = (os.path.join(_MODS, "GrassWave-1.0.0.jar") if _MODS and os.path.isdir(_MODS)
+       else os.path.join(ROOT, "mods", "GrassWave-1.0.0.jar"))
 
 GW = {
     "Complementary": os.path.join(PATCHES, "complementary.gw"),
@@ -93,12 +96,23 @@ for label, path in GW.items():
         body = func_body(t, "GrassWavePush")
         code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
         add(label + " 推力返回格数、由调用方直加", "return (f / fl) * (amp * heightWeight);" in code)
-        add(label + " 推力不经过 windStrength", "worldPos.xz += GrassWavePush(worldPos.xyz, grassWeight);" in t)
+        add(label + " 推力不经过 windStrength", "GrassWavePush(worldPos.xyz, heightWeight * windFade);" in t)
         add(label + " 推力不再混进 grassWave", "GrassWaveIRP" not in t)
         add(label + " 固定增益常量已删", "GW_IRP_PUSH_GAIN" not in t and "GW_IRP_LEAN" not in t)
-        add(label + " 原包风仍然是 grassWave*windStrength", "worldPos.xz += grassWave * windStrength;" in t)
+        add(label + " 原包风仍然是 offset*windStrength", "worldPos.xz += FoldOffsetToWind(offset) * windStrength;" in t)
         add(label + " 代码里没有 mix 掉原摆动", "mix(" not in code,
             "" if "mix(" not in code else "函数体内仍有 mix")
+
+        # ── v33：全局风向的抽搐 / 拉伸修复 ───────────────────────────
+        add(label + " 噪声采样方向不再跟着风向(v33)", "gustBlend" not in t and "WIND_GUST_LENGTH" not in t)
+        add(label + " 不再有改写噪声采样方向的那条规则", "@swap" not in t or "vec2 uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;" not in t)
+        add(label + " 倒伏按格给(WIND_LEAN_BLOCKS)", "#define WIND_LEAN_BLOCKS 0.50" in t)
+        add(label + " 倒伏量不乘 windStrength", "GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade)" in t)
+        add(label + " 高度权重 heightWeight 存在", "float heightWeight = step(gl_MultiTexCoord0.y, mc_midTexCoord.y);" in t)
+        add(label + " 竖直项不再用 windLean 的 cos", "cos(max(abs(windLean.x) * 2.0" not in t)
+        add(label + " 视距淡出存进 windFade", "float windFade = 1.0;" in t and "windStrength *= windFade;" in t)
+        add(label + " 原包 grassWeight 数字没被改", "grassWeight = grassWeight * 0.6;" in t and "grassWeight = grassWeight * 0.6 + 0.6;" in t)
+        add(label + " 有最低支持版本标注", "@minpack " in t)
 
 for label, path in JAVA.items():
     t = io.open(path, encoding="utf-8").read()

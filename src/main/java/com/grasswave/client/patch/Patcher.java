@@ -32,7 +32,7 @@ public final class Patcher {
     public static final String SUFFIX = "_GrassWave";
 
     /** 补丁内容版本：改动注入内容时 +1，.gw 里的 @version 必须与它一致。 */
-    public static final int VERSION = 32;
+    public static final int VERSION = 33;
 
     /** 内置补丁（玩家在设置页里选）。 */
     public static final String[] PATCHES = { "complementary.gw", "iterationrp.gw" };
@@ -459,6 +459,8 @@ public final class Patcher {
     public static Map<String, String> describe(String resource) {
         Map<String, String> out = new HashMap<>();
 
+        out.put("version", Integer.toString(VERSION));
+
         try (InputStream in = Patcher.class.getResourceAsStream("/assets/grasswave/patches/" + resource)) {
             if (in == null) {
                 return out;
@@ -473,6 +475,10 @@ public final class Patcher {
                     out.put("target", t.substring(8).trim());
                 } else if (t.startsWith("@name ")) {
                     out.put("name", t.substring(6).trim());
+                } else if (t.startsWith("@minpack ")) {
+                    out.put("minpack", t.substring(9).trim());
+                } else if (t.startsWith("@tested ")) {
+                    out.put("tested", t.substring(8).trim());
                 } else if (t.startsWith("@version ")) {
                     out.put("version", t.substring(9).trim());
                 } else if (t.startsWith("@file ") || t.startsWith("@swap ")) {
@@ -484,5 +490,21 @@ public final class Patcher {
         }
 
         return out;
+    }
+
+    /**
+     * 列表里显示的一行字：补丁名 + 支持的最低光影包版本。
+     * 数据全部来自 .gw 头部的 {@code @name / @minpack}，改补丁不用改 Java。
+     */
+    public static String label(String resource) {
+        Map<String, String> info = describe(resource);
+        String name = info.get("name");
+        String minpack = info.get("minpack");
+
+        if (name == null) {
+            name = resource;
+        }
+
+        return minpack == null ? name : name + " · 最低 " + minpack;
     }
 }

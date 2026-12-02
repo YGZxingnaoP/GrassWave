@@ -21,7 +21,18 @@ import mchorse.bbs_mod.ui.utils.icons.Icon;
 public class WindSphereForm extends Form {
     /** 由 Python 生成的 16x16 像素球（assets/grasswave/textures/icons/wind_sphere.png）。 */
     public static final Link ICON_TEXTURE = new Link("grasswave", "textures/icons/wind_sphere.png");
-    public static final Icon ICON = new Icon(ICON_TEXTURE, "wind_sphere", 0, 0, 16, 16);
+
+    /**
+     * ★ 必须传满 8 个参数（textureW / textureH）。
+     *
+     * Icon 的 5 参数构造器把 textureW / textureH 默认成 **256**（BBS 图标图集的大小），
+     * 而 Batcher2D 画图标时用的是
+     * {@code u = x / textureW, v = y / textureH, u2 = (x+w) / textureW, ...}。
+     * 于是 5 参数版本会去取一张 16×16 贴图里 0..16/256 的**左上角 1/16**，
+     * 也就是几乎全透明的几像素 —— 表现就是「风球在伪装/表单列表里没有图标」。
+     * 传 textureW = textureH = 16 之后 UV 正好是整张贴图。
+     */
+    public static final Icon ICON = new Icon(ICON_TEXTURE, "wind_sphere", 0, 0, 16, 16, 16, 16);
 
     public final ValueFloat radius = new ValueFloat("radius", 3.0F, 0.25F, 64.0F);
     public final ValueFloat strength = new ValueFloat("strength", 1.0F, -8.0F, 8.0F);

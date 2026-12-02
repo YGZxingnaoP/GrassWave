@@ -1,6 +1,8 @@
-@target IterationRP (公共包 IterationRP-Shaders-All-Versions)
-@name IterationRP 公共包 —— 全局风向曲线 + 风球（重物落地式径向冲击风）
-@version 32
+@target IterationRP
+@name IterationRP 公共包（全局风向 + 风球）
+@minpack v0.8.26+
+@tested IterationRP-Shaders-All-Versions-v0.8.26
+@version 33
 
 @file shaders/Lib/IndividualFunctions/WindControl.glsl
 <<<
@@ -19,11 +21,22 @@
    三个默认值都是 0.0 —— 此时本模块全部走"原版分支"，摆动与原版完全一致。
 
    用法（WavingPlants.glsl 里）：
-       1. 阵风噪声的移动方向     -> GetWindVector() 的 xy
-       2. 草的水平偏移加权       -> FoldOffsetToWind(offset)
-       3. 草的稳定倒伏方向与量   -> GetWindLean(原版固定倾斜)
-       4. 树叶的三维摆动方向     -> GetWindSwayDir(原版固定方向)
-       5. 垂直托起 / 下压        -> GetWindLift()
+       1. 草的水平偏移加权       -> FoldOffsetToWind(offset)
+       2. 草的稳定倒伏方向与量   -> GetWindLean(原版倾斜, 高度权重, 视距淡出)
+       3. 树叶的三维摆动方向     -> GetWindSwayDir(原版固定方向)
+       4. 垂直托起 / 下压        -> GetWindLift()
+
+   ★★ 两条硬约束（v33 修的，改这个文件前先看）★★
+   1. 风向**绝不参与**阵风噪声的采样坐标。
+      原版的 `uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;` 必须原封不动。
+      v32 把它改成了 `timer * mix(vec2(5.0,-1.0), 风向*长度, blend)`：风向一动，
+      噪声场就以 timer 倍的速度整体平移（timer 是几千秒量级）→ 整片草"抽"起来。
+      Complementary 的噪声相位只跟位置和时间有关，所以它天生没有这个问题。
+   2. 倒伏量（"拉伸"）**不乘 windStrength**。
+      windStrength = (噪声×0.85+0.15) × lightWeight² × grassWeight × GRASS_AMPLITUDE，
+      噪声每帧都在滚，乘上去之后倒伏量就在 0.15~1.0 倍之间起伏 = 草一伸一缩地抽，
+      幅度还跟着光照和 GRASS_AMPLITUDE 漂 —— 这正是"拉伸跟 comp 差很多"的原因。
+      倒伏量必须按"格"直接加（见 GetWindLean）。
 
    BBS 光影曲线的硬性约束（改这个文件时必须遵守，否则曲线会失效）：
      1. 选项必须写成带小数点的浮点，例如 0.0 / 1.0。
@@ -36,21 +49,14 @@
 #define INCLUDE_WIND_CONTROL
 
 // ---- 手感常数（不是选项，改这里即可调整表现） ----
+// 下面四个数都是"格"（方块单位），和 Complementary 完全同一个量纲，
+// 所以同一段曲线动画在两个包里看起来是一条线。
 #define WIND_CROSS_SCALE 0.35   // 侧风分量保留比例：越小，草越只顺着风来回摆
-/* 顺风倒伏量的换算（IRP -> Complementary 量级）：
-   · Complementary 的倒伏 = WIND_LEAN_FOLIAGE(5.0) × wave × 0.1 = 0.5 格 / 单位强度；
-   · IRP 这边所有水平量最后都要再乘 windStrength：
-         windStrength = (噪声×0.85+0.15) × lightWeight² × grassWeight × GRASS_AMPLITUDE
-     典型值：噪声≈0.5 → k≈0.575，日光下 lightWeight²≈1，GRASS_AMPLITUDE 默认 1.0；
-   · 让典型情况达到 0.5 格：base × 0.575 × 1.0 ≈ 0.5 → base ≈ 0.87；
-   · 取 0.75（略保守）：典型 ≈ 0.43 格，噪声峰值 k=1 时 ≈ 0.75 格，
-     植物顶端再乘 grassWeight=2.0 → 峰值 1.5 格，与 Complementary 顶端 1.0 格同量级。
-   原版 IRP 的 0.0539 只是"原版固定倾斜 vec2(-0.05,0.02) 的长度"，完全没有考虑
-   Complementary 的那套 5.0×0.1 换算，所以直接照抄会小 18 倍（看起来就是"不变形"）。 */
-#define WIND_LEAN_BASE 0.75
-#define WIND_LIFT_SCALE 0.02    // 每单位 Y 分量的垂直位移（世界方块单位）
-#define WIND_LIFT_MAX 0.4       // 垂直位移硬上限，防止极端值把植被甩飞
-#define WIND_GUST_LENGTH 5.099  // 原版阵风移动向量 vec2(5.0, -1.0) 的长度，用于保持同等风速
+#define WIND_LEAN_BLOCKS 0.50   // 顺风倒伏量（格 / 每单位向量长度）= comp 的 WIND_LEAN_FOLIAGE(5.0) × 0.1
+                                // 单格植物顶端 0.5 格；二格高上段顶端 0.5 × 2 = 1.0 格（与 comp 一致）
+#define WIND_DIP 0.10           // 被压弯时草尖下沉比例（相对倒伏量）= comp 的 WIND_DIP
+#define WIND_LIFT_SCALE 0.06    // 每单位 Y 分量的垂直位移（格）= comp 的 0.6 × 0.1
+#define WIND_LIFT_MAX 0.8       // 垂直位移硬上限（格）= comp 的 8.0 × 0.1
 
 // 风向解算，返回 vec4(hdir.x, hdir.z, 长度, 水平占比)：
 //   hdir   水平单位方向（水平分量为 0 时返回 (0,0)）
@@ -91,17 +97,19 @@ vec2 FoldOffsetToWind(vec2 offset) {
     return mix(offset, folded, blend);
 }
 
-// 顺风稳定倒伏：方向跟随风向，量值随向量长度线性增长（这就是"拉伸"）。
-// 无风时返回调用方给出的原版固定倾斜。
-vec2 GetWindLean(vec2 fallbackLean) {
+// 顺风稳定倒伏（"拉伸"）。**返回值单位是格**，调用方直接加在 worldPos.xz 上。
+//   fallback     无风时原样返回的量（调用方已经把 windStrength 乘好 = 原版行为）
+//   heightWeight 高度权重：0 → 1（二格高上段 1 → 2），与 comp 的 waveMult 同一条直线
+//   fade         视距淡出（WAVING_RANGE），保证远处不会"只有倒伏、没有摆动"
+vec2 GetWindLean(vec2 fallback, float heightWeight, float fade) {
     vec4 w = GetWindVector();
 
-    if (w.z <= 0.0 || w.w <= 1e-4) return fallbackLean;
+    if (w.z <= 0.0 || w.w <= 1e-4) return fallback;
 
     float blend = min(w.z, 1.0) * w.w;
-    vec2 lean = w.xy * (WIND_LEAN_BASE * w.z);
+    vec2 lean = w.xy * (WIND_LEAN_BLOCKS * w.z * heightWeight * fade);
 
-    return mix(fallbackLean, lean, blend);
+    return mix(fallback, lean, blend);
 }
 
 // 三维摆动方向（树叶用）：无风时返回原版固定方向。
@@ -116,7 +124,7 @@ vec3 GetWindSwayDir(vec3 fallbackDir) {
     return mix(fallbackDir, dir, blend);
 }
 
-// 垂直托起 / 下压量：无风时返回 0，调用方直接相加即可。
+// 垂直托起 / 下压量（格）：无风时返回 0，调用方直接相加即可。
 float GetWindLift() {
     vec4 w = GetWindVector();
 
@@ -281,6 +289,22 @@ vec2 GrassWavePush(vec3 worldPos, float heightWeight) {
 
 @swap shaders/Lib/IndividualFunctions/WavingPlants.glsl
 <<<
+			#if WAVING_RANGE < 999
+				windStrength *= saturate((dist - wavingRange) * (1.0 / (wavingRange * -0.25)));
+			#endif
+>>>
+<<<
+			// 视距淡出（原版就有）：顺风倒伏和风球推力也要跟着淡，
+			// 否则 48~64 格之间会出现"只有倒伏、没有摆动"的草。
+			float windFade = 1.0;
+			#if WAVING_RANGE < 999
+				windFade = saturate((dist - wavingRange) * (1.0 / (wavingRange * -0.25)));
+				windStrength *= windFade;
+			#endif
+>>>
+
+@swap shaders/Lib/IndividualFunctions/WavingPlants.glsl
+<<<
 void WavingPlants(inout vec4 worldPos, float lightmap){
 >>>
 <<<
@@ -288,19 +312,6 @@ void WavingPlants(inout vec4 worldPos, float lightmap){
 #include "/Lib/Misc/grasswave_irp.glsl"
 
 void WavingPlants(inout vec4 worldPos, float lightmap){
->>>
-
-@swap shaders/Lib/IndividualFunctions/WavingPlants.glsl
-<<<
-			vec2 uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;
->>>
-<<<
-			vec4 windVec = GetWindVector();
-
-			// 阵风方向：从原版固定方向连续过渡到风向，避免风向归零/恢复时噪声采样位置跳变
-			float gustBlend = min(windVec.z, 1.0) * windVec.w;
-			vec2 gustDir = mix(vec2(5.0, -1.0), windVec.xy * WIND_GUST_LENGTH, gustBlend);
-			vec2 uv = (worldPos.xz + timer * gustDir) * 0.05;
 >>>
 
 @swap shaders/Lib/IndividualFunctions/WavingPlants.glsl
@@ -321,15 +332,25 @@ void WavingPlants(inout vec4 worldPos, float lightmap){
 				}
 >>>
 <<<
-				// 摆动权重：贴图中线判定（底端 0 -> 顶端最大）
+				// ── 原包摆动权重：**保持原版数字**（7020 = 0.6，7021 = 0.6 / 1.2）
+				//    WIND_DIR_* 全 0 时摆动与原包逐位一致（这一支的 windStrength 照旧被噪声调制）。
 				float grassWeight = step(gl_MultiTexCoord0.y, mc_midTexCoord.y);
+				if (mc_Entity.x == 7020.0){
+					grassWeight = grassWeight * 0.6;
+				} else if (mc_Entity.x == 7021.0){
+					grassWeight = grassWeight * 0.6 + 0.6;
+				}
+
+				// ── 高度权重（0 → 1；二格高上段 1 → 2），和 Complementary 的 waveMult 同一条直线。
+				//    只给"顺风倒伏"和"风球推力"用，不参与原包摆动（原来的 windStrength *= grassWeight
+				//    * GRASS_AMPLITUDE 那行紧跟在本块后面，保持不动）。
+				//    · 单格植物：贴图下半顶点 0 → 上半顶点 1
+				//    · 二格高下段（7020）：贴图中线那个顶点 = 1，另一个 = 0（就是原版 grassWeight 的判定）
+				//    · 二格高上段（7021）：两个顶点都在贴图上半，step(v, mid) 分不开；
+				//      正好落在中线上的是**底端** = 1，另一端 = 2 —— 接缝两边都是 1.0，不会留折角。
+				float heightWeight = step(gl_MultiTexCoord0.y, mc_midTexCoord.y);
 				if (mc_Entity.x == 7021.0){
-					// 二格高植物的上段：底端 1.0（与下段顶端完全接上）→ 顶端 2.0。
-					// 这和 Complementary 的 FOLIAGE_UPPER_STRETCH = 1.0 是同一条线性剖面
-					// （下段 0 -> 1.0，上段 1.0 -> 2.0），所以两格高是被拉弯成一条直线。
-					// 下段（7020）不需要再乘 0.6 —— 乘 1.0 等于不动，所以整个分支去掉了。
-					// 1.0 - 贴图 v 作为连续梯度兜底：模型 UV 不跨中线时也能拿到高度梯度。
-					grassWeight = max(grassWeight, 1.0 - gl_MultiTexCoord0.y) + 1.0;
+					heightWeight = 1.0 + (1.0 - step(mc_midTexCoord.y - 1e-4, gl_MultiTexCoord0.y));
 				}
 >>>
 
@@ -339,18 +360,25 @@ void WavingPlants(inout vec4 worldPos, float lightmap){
 				worldPos.y  += (cos(max(abs(offset.x) * 2.0, abs(offset.y))) - 1.0) * windStrength;
 >>>
 <<<
-				// 风向：水平偏移投影到风向坐标系，稳定倒伏方向跟随风向
-				vec2 windOffset = FoldOffsetToWind(offset);
-				vec2 windLean   = GetWindLean(vec2(-0.05, 0.02) * rainAmp.x);
-				vec2 grassWave  = windOffset + windLean;
+				// (1) 原包自己的摆动：不加不改，仍然乘 windStrength（噪声调制是 IRP 本来的样子）
+				worldPos.xz += FoldOffsetToWind(offset) * windStrength;
 
-				// 原包自己的风（会被 gust 噪声调制，这是 IRP 本来的样子）
-				worldPos.xz += grassWave * windStrength;
-				// 风球推力：单位是"格"，在乘法之后直接加，不经过 windStrength
-				worldPos.xz += GrassWavePush(worldPos.xyz, grassWeight);
+				// (2) 顺风倒伏 = "拉伸"：单位是**格**，直接加，不乘 windStrength
+				//     （乘上去就跟着 gust 噪声一伸一缩，还跟着光照 / GRASS_AMPLITUDE 漂 → 抽搐 + 幅度对不上 comp）
+				vec2 windLean = GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade);
+				worldPos.xz += windLean;
 
-				worldPos.y  += (cos(max(abs(grassWave.x) * 2.0, abs(grassWave.y))) - 1.0) * windStrength;
-				worldPos.y  += GetWindLift() * windStrength;
+				// (3) 风球推力：同样是格，在乘法之后直接加
+				worldPos.xz += GrassWavePush(worldPos.xyz, heightWeight * windFade);
+
+				// (4) 竖直：原版只跟摆动 offset 有关的下沉（保持原版数字）
+				worldPos.y  += (cos(max(abs(offset.x) * 2.0, abs(offset.y))) - 1.0) * windStrength;
+				// (5) 倒伏带来的轻微下沉（量取自倒伏本身，和 comp 的 WIND_DIP 同量纲）
+				//     ★ 绝不能用旧版那句 cos(max(|windLean.x|*2, ...))：倒伏 0.5 格时 |x|*2≈1.5，
+				//       cos(1.5)-1 ≈ -0.93 → 把草压矮半格，而且随摆动来回变 = 又矮又抽。
+				worldPos.y  += -length(windLean) * WIND_DIP;
+				// (6) 上升 / 下压气流（格，不随噪声抖）
+				worldPos.y  += GetWindLift() * heightWeight * windFade;
 >>>
 
 @swap-nolf shaders/shaders.properties

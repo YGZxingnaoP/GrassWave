@@ -1,6 +1,8 @@
-@target Complementary (Unbound / Reimagined 公共包，以及基于它们的 test 包)
-@name Complementary 公共包 —— 全局风向曲线 + 风球（重物落地式径向冲击风）
-@version 32
+@target Complementary
+@name Complementary 公共包（Unbound / Reimagined）
+@minpack r5.5+
+@tested ComplementaryUnbound r5.9.3 / ComplementaryReimagined r5.8.1
+@version 33
 
 @file shaders/lib/misc/windControl.glsl
 <<<

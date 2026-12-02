@@ -31,12 +31,6 @@ public final class GrassWaveL10n {
             "在编辑器和场景里画出风球的线框，方便对准球心");
         value(l10n, "max_spheres", "风球数量上限",
             "同时生效的风球数量（0 = 关闭）。光影端最多 8 个，超出的按离相机最近的保留");
-        value(l10n, "source_pack", "源光影包",
-            "要复制的光影包，在下面的列表里点选（源包永远只读，不会被改）");
-        value(l10n, "patch_name", "补丁文件",
-            "Complementary 用 complementary.gw，IterationRP 用 iterationrp.gw");
-        value(l10n, "status", "上次结果",
-            "上一次打补丁的结果");
     }
 
     private static void value(L10n l10n, String id, String label, String comment) {
