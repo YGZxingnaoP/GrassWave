@@ -1,5 +1,6 @@
 package com.grasswave.client.ui;
 
+import com.grasswave.form.WindRegionForm;
 import com.grasswave.form.WindSphereForm;
 import mchorse.bbs_mod.forms.FormCategories;
 import mchorse.bbs_mod.forms.categories.FormCategory;
@@ -11,10 +12,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 表单列表里的「风球」分类。
- *
- * 走官方 RegisterFormSectionsEvent 注册，不再往 ExtraFormSection.initiate() 里注入
- * （那个 mixin 依赖 BBS 私有字段名，BBS 一升级就崩）。
+ * 表单列表里的「风球」分类（风球 + 风箱两个 form）。
+ * 走官方 RegisterFormSectionsEvent 注册，不往 BBS 私有字段里注入（那些 mixin 一升级就崩）。
  */
 public class WindSphereFormSection extends FormSection {
     private static final String PREF_KEY = "grasswave_wind_sphere";
@@ -30,6 +29,7 @@ public class WindSphereFormSection extends FormSection {
         this.category = new FormCategory(IKey.constant("风球"), this.parent.preferences.visible(PREF_KEY))
             .icon(Icons.SPHERE);
         this.category.addForm(new WindSphereForm());
+        this.category.addForm(new WindRegionForm());
     }
 
     @Override

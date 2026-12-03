@@ -1,31 +1,19 @@
 package com.grasswave.client.render;
 
 import com.grasswave.client.GrassWaveSettings;
+import com.grasswave.client.wave.FormWorldCache;
 import com.grasswave.form.WindSphereForm;
-import mchorse.bbs_mod.BBSModClient;
 import mchorse.bbs_mod.client.BBSRendering;
 import mchorse.bbs_mod.forms.renderers.FormRenderer;
 import mchorse.bbs_mod.forms.renderers.FormRenderType;
 import mchorse.bbs_mod.forms.renderers.FormRenderingContext;
-import mchorse.bbs_mod.graphics.texture.Texture;
 import mchorse.bbs_mod.ui.framework.UIContext;
-import mchorse.bbs_mod.ui.utils.icons.Icon;
 import mchorse.bbs_mod.utils.colors.Color;
 import net.minecraft.client.util.math.MatrixStack;
 
 /**
- * 风球渲染器。
- *
- * 风球本身没有几何体，它的作用全在 shader 里（数据由 FilmWindCollector 每帧提交）。
- * 这里只负责一件事：画出参考线球（3 环 + 3 方管轴），方便对准球心 / 看半径。
- *
- * 参考线的画法与可见性与 irlite 的灯参考线完全一致（v1.0.1 起）：
- *   - 几何走 {@link WindSphereGuideRenderer}（48 段环带 + fillBoxTo 方管，有厚度）；
- *   - Iris 世界着色器开启时，延后到 renderWorld 之后由 {@link WindSphereGuideOverlay} 回放，
- *     否则会被 composite 覆盖 —— 这正是 v1.0.0「开着光影就看不见线」的原因；
- *   - 阴影 pass 不画（否则会往 shader 的 shadow map 里塞几何）。
- *
- * 早期版本还在这里通过渲染矩阵提交球心，那是"球跟视角乱跳"的根源，已经彻底删掉。
+ * 风球渲染器：风球没有几何体（作用全在 shader 里），这里只画参考线。
+ * 阴影 pass 不画（会污染 shadow map），picking pass 不画（本模组没有拖拽手柄）。
  */
 public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
     public WindSphereFormRenderer(WindSphereForm form) {
@@ -38,17 +26,22 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
             return;
         }
 
+        boolean world = context.type == FormRenderType.ENTITY || context.type == FormRenderType.MODEL_BLOCK;
+
+        /* ★ 球心每帧都要（手感全靠它），跟参考线开关无关 */
+        if (world && !context.isPicking() && !BBSRendering.isIrisShadowPass()) {
+            FormWorldCache.update(this.form, context);
+        }
+
         if (!GrassWaveSettings.guides()) {
             return;
         }
 
         try {
-            /* 阴影 pass：画进去会污染 shadow map */
             if (BBSRendering.isIrisShadowPass()) {
                 return;
             }
 
-            /* picking（stencil/拾取）pass 不画；本模组不做拖拽手柄 */
             if (context.isPicking()) {
                 return;
             }
@@ -64,7 +57,7 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
                 return;
             }
 
-            if (context.type != FormRenderType.ENTITY && context.type != FormRenderType.MODEL_BLOCK) {
+            if (!world) {
                 return;
             }
 
@@ -76,9 +69,7 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
         }
     }
 
-    /**
-     * @param world true = 世界里的线（Iris 开着要延后到 renderWorld 之后画）
-     */
+    /** @param world true = 世界里的线（Iris 开着要延后到 renderWorld 之后画） */
     private void guide(FormRenderingContext context, boolean world) {
         float radius = this.form.radius.get();
 
@@ -89,8 +80,7 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
         Color color = this.guideColor();
         MatrixStack stack = context.stack;
 
-        /* 与 IRL 的 renderGuide() 同一句：defer 成功就别当场画 */
-        if (world && WindSphereGuideOverlay.defer(stack, color, radius)) {
+        if (world && WindSphereGuideOverlay.defer(stack, color, s -> WindSphereGuideRenderer.renderPointSphere(s, color, radius))) {
             return;
         }
 
@@ -106,45 +96,6 @@ public class WindSphereFormRenderer extends FormRenderer<WindSphereForm> {
 
     @Override
     protected void renderInUI(UIContext context, int x1, int y1, int x2, int y2) {
-        /* 表单项列表里那一格画什么，走的是这条路：
-           FormCellRenderer.render() → FormUtilsClient.renderPreview() → FormRenderer.renderInUI()。
-           **不是** Form.getIcon()（那个只用在状态栏之类的地方），所以这里不画 → 格子就是空白。
-
-           画法照 irlite 的 AbstractLightFormRenderer.renderInUI()：把 jar 里的 16×16 图标
-           按格子大小居中贴上去。icon.textureW/H 必须是 16（Icon 的 5 参数构造器默认 256，
-           UV 会只取到左上 1 像素 → 全透明 → 看起来"没有图标"）。 */
-        int cw = x2 - x1;
-        int ch = y2 - y1;
-
-        if (cw <= 0 || ch <= 0) {
-            return;
-        }
-
-        Icon icon = WindSphereForm.ICON;
-        Texture texture = BBSModClient.getTextures().getTexture(icon.texture);
-
-        if (texture == null) {
-            return;
-        }
-
-        /* 上限 40：16×16 的图标用 GL_NEAREST 放大到整格会变成一块糊掉的色块，
-           留点留白反而更像"图标"（irlite 也是居中 + 留白）。 */
-        int size = Math.min(Math.min(cw, ch) - 6, 40);
-
-        if (size < 12) {
-            size = Math.min(cw, ch);
-        }
-
-        if (size <= 0) {
-            return;
-        }
-
-        float ix = x1 + (cw - size) / 2.0F;
-        float iy = y1 + (ch - size) / 2.0F;
-
-        context.batcher.texturedBox(
-            texture, 0xFFFFFFFF, ix, iy, size, size,
-            icon.x, icon.y, icon.x + icon.w, icon.y + icon.h, icon.textureW, icon.textureH
-        );
+        FormPreviewIcon.draw(context, WindSphereForm.ICON, x1, y1, x2, y2);
     }
 }

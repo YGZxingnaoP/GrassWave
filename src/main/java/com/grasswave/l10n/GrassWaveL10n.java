@@ -3,15 +3,9 @@ package com.grasswave.l10n;
 import mchorse.bbs_mod.l10n.L10n;
 
 /**
- * 设置页中文文案。
- *
- * BBS 设置项的键名规则（见 UIValueFactory）：
- *   &lt;配置id&gt;.config.title                          页面标题
- *   &lt;配置id&gt;.config.&lt;分类id&gt;.title                 分类标题
- *   &lt;配置id&gt;.config.&lt;分类id&gt;.&lt;值id&gt;                每个值的标签
- *   &lt;配置id&gt;.config.&lt;分类id&gt;.&lt;值id&gt;-comment        值下面的注释（注意是 -comment）
- *
- * 分类标题的键在两个版本里拼法不完全一样，所以两种都注册一遍，不会有害。
+ * 设置页中文文案。BBS 的键名规则（见 UIValueFactory）：
+ * &lt;配置id&gt;.config.title / .&lt;分类id&gt;.title / .&lt;分类id&gt;.&lt;值id&gt;，注释是值id + "-comment"。
+ * 分类标题的键在 BBS 各版本里拼法不完全一样，所以两种都注册一遍（多注册无害）。
  */
 public final class GrassWaveL10n {
     private GrassWaveL10n() {}
@@ -21,18 +15,18 @@ public final class GrassWaveL10n {
             return;
         }
 
-        key(l10n, "grasswave.config.title", "风球（GrassWave）");
+        key(l10n, "grasswave.config.title", "风球 / 风箱（GrassWave）");
 
         key(l10n, "grasswave.config.general.title", "通用");
         key(l10n, "grasswave.general.title", "通用");
         key(l10n, "general.title", "通用");
 
-        value(l10n, "show_guides", "显示线框球",
-            "在编辑器和场景里画出风球的线框，方便对准球心");
+        value(l10n, "show_guides", "显示线框",
+            "在编辑器和场景里画出风球 / 风箱的线框，方便对准中心与边界");
         value(l10n, "follow_irl_visibility", "参考线跟随 Cubed 的 IRL 开关",
-            "开启时，参考线还会跟随 BBS Cubed 右键菜单里的「IRL」开关；关掉则只认上面的「显示线框球」。没装 Cubed 时这项无效");
+            "开启时，参考线还会跟随 BBS Cubed 右键菜单里的「IRL」开关；关掉则只认上面的「显示线框」。没装 Cubed 时这项无效");
         value(l10n, "max_spheres", "风球数量上限",
-            "同时生效的风球数量（0 = 关闭）。光影端最多 8 个，超出的按离相机最近的保留");
+            "同时生效的风球数量（0 = 关闭）。光影端最多 8 个，超出的按离相机最近的保留。风箱另有固定上限 4 个");
     }
 
     private static void value(L10n l10n, String id, String label, String comment) {

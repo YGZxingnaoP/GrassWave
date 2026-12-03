@@ -20,13 +20,12 @@
 
 ## Showcase
 
-**风吹草动！** · A BBS shader addon that makes wind actually blow across the grass
-*Shader-curve driven wind direction + a "wind sphere" impact wave*
+**风吹草动！** · BBS + Iris shader curves for wind direction, plus two forms ("wind sphere" and "wind region") for local wind
 
 ![demo](docs/images/demo.webp)
 
-*About 3 seconds of raw footage: a wind sphere blasts an expanding ring outward from the impact point,
-the grass bends and springs back frame by frame; the global wind pushes the whole field along its direction.*
+*About 3 seconds of raw footage: a wind sphere pushes a ring outward from the impact point,
+the grass bends and springs back; the global wind presses the whole field along its direction.*
 
 ---
 
@@ -34,10 +33,11 @@ the grass bends and springs back frame by frame; the global wind pushes the whol
 
 | | Feature | In one line |
 |---|---|---|
-| 🌬️ | **Global wind** | Three BBS shader-curve options `WIND_DIR_X / Y / Z`, keyframable. Direction, strength, and the stretch of the upper half of two-block plants are all controllable |
-| 💥 | **Wind sphere form** | A hollow spherical shell you can place and keyframe; only the thin layer near the surface pushes the grass → impact waves, explosions, vortices |
-| 🔧 | **One-click patcher** | Pick your pack and a patch from two lists; the source pack is read-only, and a failed patch deletes its own copy (never leaves a half-patched pack) |
-| 🎞️ | **Native to BBS** | The wind is a **shader curve**, the sphere is a **Form** — both keyframable on the BBS timeline, so they ship together with your camera and actors |
+| 🌬️ | **Global wind** | Three BBS shader-curve options `WIND_DIR_X / Y / Z`, keyframable. Direction, strength and the stretch of the upper half of two-block plants are all controllable |
+| 💥 | **Wind sphere form** | A sphere that only pushes grass near its surface. Use it for impacts, explosions, vortices |
+| 🟩 | **Wind region form** | A box or ellipsoid that only pushes grass inside it. Each one can have its own direction and strength |
+| 🔧 | **One-click patcher** | Two clicks in the BBS panel to patch your shaderpack (source pack is read-only, a failed patch deletes its own copy) |
+| 🎞️ | **Native to BBS** | The wind is a shader curve and both winds are forms — everything is keyframable on the timeline and ships with your camera and actors |
 
 ---
 
@@ -64,31 +64,65 @@ Pick the newly created `xxx_GrassWave` in the shader menu. **Your source pack is
 ![curves](docs/images/02-curves.webp)
 
 ① Four curve tracks appear on the timeline: `Wind Direction X…` / `Wind Vertical (U…` / `Wind Direction Z…` / `太阳旋转`
-② Select "曲线" (Curve) → "编辑关键帧" (Edit keyframes) to animate `WIND_DIR_*`
+
+- Select "曲线" (Curve) → "编辑关键帧" (Edit keyframes) to animate `WIND_DIR_*`
 
 * The three values form a **vector**: direction = where the wind blows to, length = strength (values above 1 keep increasing the lean/stretch)
 * All three at `0` = bit-for-bit identical to the untouched shaderpack
 * Range `-10.0 … 10.0`, step `0.1`; `WIND_DIR_Y` is the updraft / downdraft
 
-#### B. Wind sphere: a heavy-object impact wave
+#### B. Morph: wind sphere and wind region awa
 
-![form](docs/images/03-form.webp)
+In BBS you add forms through the Morph / "Add Form" panel — both of them live there.
 
-① A new **风球 (Wind Sphere)** category at the bottom of the forms panel — drop one into your film and you're done
+![Morph category](docs/images/06-morph.webp)
 
-![parameters](docs/images/04-params.webp)
+① The **风球** category that appears at the bottom of the panel (the `2` is the number of forms in it)
+② Two icons: **blue ball = wind sphere, blue arrow = wind region**
 
-① The four parameters: `radius` / `strength` / `falloff` / `shell`
+Both are ordinary BBS forms: put them on any actor, stack several on one actor, keyframe each of them.
 
-| Parameter | Meaning |
-|---|---|
-| `radius` | Sphere radius in blocks. The sphere is **hollow** — nothing near the centre is pushed |
-| `strength` | Strength; **negative = pull inward** (vortices / implosions) |
-| `falloff` | Shell sharpness: higher = only a very thin shell reacts (`0.1` ≈ nearly a solid ball) |
-| `shell` | Shell thickness relative to radius: `0.3` = only ±0.3R is affected, everything else stays untouched |
-| Limit | 8 spheres at once (`风球数量上限` in settings, 0–8); overlapping forces add up as vectors |
+#### C. Wind sphere: only pushes near the sphere surface
 
-To make it move, keyframe the sphere itself (position / radius) — growing the radius over time gives an expanding shockwave.
+![sphere](docs/images/03-sphere.webp)
+
+① Select **风球** in the form list on the left (blue ball icon)
+② The timeline lists its four parameters — `radius` / `strength` / `falloff` / `shell` — all keyframable
+
+| Parameter | Default | Range | Meaning |
+|---|---|---|---|
+| `radius` | 3.0 | 0.25 – 64 | **Radius**: distance from the centre to the surface, in blocks. **The centre does not push grass**, only a layer near the surface does |
+| `strength` | 1.0 | -8 – 8 | **Strength**: positive pushes outward, negative pulls inward (use negative for a vortex). Larger = the grass is bent further |
+| `falloff` | 1.5 | 0.1 – 8 | **Falloff**: how fast the force drops to zero as you leave the surface. **Larger = a narrower affected range** (only right at the surface); around 1.0 the whole band pushes evenly |
+| `shell` | 0.30 | 0.02 – 1 | **Shell thickness**: minimum width of the affected band, in multiples of the radius. 0.3 = at least 0.3×radius on both sides of the surface. A fast-moving sphere widens the band automatically (the recovery time is fixed at 0.35 s), so this is a lower bound |
+
+Growing `radius` over time gives a shockwave expanding outward; keyframing the position sweeps a band of wind across the field.
+Up to 8 spheres at once (adjustable in settings).
+
+#### D. Wind region: blow inside one box / ellipsoid
+
+![region](docs/images/04-region.webp)
+
+① Select **风箱** in the same 风球 category (blue arrow icon)
+② The timeline lists its nine parameters: `box` / `dirX` / `dirY` / `dirZ` / `fill` / `replace` / `shell` / `falloff` / `spread`
+
+![region rotated](docs/images/05-region-rotated.webp)
+
+① Two regions in the list, each with a different rotation — regions follow the Form's Transform (move, rotate, scale)
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `box` | on | **Box shape**: on = cuboid, off = ellipsoid (the three axes of the ellipsoid may differ) |
+| `dirX` / `dirY` / `dirZ` | 0 / 0 / 0 | **Wind direction**: a direction vector — `(1,0,0)` = blow toward +X, `(0,1,0)` = lift, `(0,-1,0)` = press down. **The length of this vector is the strength**; all zeros = off |
+| `fill` | on | **Inside**: on = the whole volume pushes; off = only a band at the boundary |
+| `replace` | off | off: adds a push here, global wind unchanged. on: the push is identical, and additionally the **global wind direction** inside the box is swapped for the box's direction (magnitude unchanged — only the direction). With global wind at 0 there is no difference at all |
+| `shell` | 0.30 | **Shell thickness**: lower bound of the boundary transition band, in multiples of the half length. 0.3 = 0.3×half-length inside and outside the boundary where the force fades in/out. With `fill` on it sets the **outer** fade width; with `fill` off it is a symmetric band on both sides of the boundary |
+| `falloff` | 1.5 | **Falloff**: how fast it drops inside that transition band. **Larger = the force hugs the boundary** and vanishes sooner |
+| `spread` | 0.0 | **Spread**: positive = extends the effect outside the region for a smoother transition. Negative = contracts inward, i.e. weakens progressively from the boundary inward (`-1` = weakest at the boundary, strongest at the centre) |
+| Size | — | **Not a parameter** — use the transform's Transform → Scale. Base half length is 3 blocks: scale 1/1/1 = 6 blocks across; per-axis, so scale 5/2/5 = a flat 10×4×10 box |
+
+Outside the region everything is bit-for-bit the untouched pack; regions and spheres coexist (max 4 regions).
+Toggling `replace` **never changes how far the grass bends** — only the downwind direction inside the box.
 
 ---
 
@@ -96,7 +130,7 @@ To make it move, keyframe the sphere itself (position / radius) — growing the 
 
 | Shaderpack | Patch | Minimum | Verified on |
 |---|---|---|---|
-| Complementary (Unbound / Reimagined) | `complementary.gw` | **r5.5+** | Unbound r5.9.3 / Reimagined r5.8.1 |
+| Complementary (Unbound / Reimagined) | `complementary.gw` | **r5.5+** | r5.9.3 / r5.8.1 |
 | IterationRP (public build) | `iterationrp.gw` | **v0.8.26+** | v0.8.26 |
 
 * **It matches the pack's internals, not its name**: the patcher does exact, character-for-character anchor matching inside fixed relative paths, so **renaming the pack (or the zip) can never break matching**.
@@ -106,23 +140,26 @@ To make it move, keyframe the sphere itself (position / radius) — growing the 
 
 ---
 
-## How it works (by deepdeek-v4.1flash-1017)
+## How it works (with DeepSeek v4.1 flash)
+
+> The implementation part.
+> Read on if you're curious.
 
 ### 1. Three changes to the shader
 
 | Change | What it does |
 |---|---|
 | Adds `WindControl.glsl` | Turns `WIND_DIR_X/Y/Z` into "horizontal unit direction `hdir` + strength `\|W\|` + horizontal fraction" for the foliage code |
-| Replaces one displacement line | Grass displacement becomes `original sway + downwind lean + sphere push` (all three in **blocks**) |
-| Upper half of 2-block plants | Height weight goes from "rigid translation" to a straight `0 → 1 → 2`, matching Complementary's `waveMult` |
+| Replaces 1 displacement line | The grass displacement goes from `the pack's own sway` to `sway + downwind lean + sphere/region push` (all three in **blocks**) |
+| Upper half of two-block plants | The height weight changes from "shift the whole strip" to a `0 → 1 → 2` line, matching Complementary's `waveMult` |
 
-The injection point differs per pack, the resulting numbers are deliberately identical:
+The two packs hook different places, with deliberately identical values:
 
 | | Complementary | IterationRP |
 |---|---|---|
-| Injected at | the `wave` vector in `DoWave_Foliage()` (`wave.xz += push`) | `worldPos` in `WavingPlants()` |
+| Hook | the `wave` vector in `DoWave_Foliage()` (`wave.xz += push`) | `worldPos` in `WavingPlants()` |
 | Lean | `WIND_LEAN_FOLIAGE(5.0) × 0.1` = **0.5 blocks** | `WIND_LEAN_BLOCKS` = **0.5 blocks** |
-| Vertical | `-\|lean\| × 0.10`, updraft `0.06/block` | same |
+| Vertical | `-\|lean\| × 0.10`, airflow `0.06/block` | same |
 
 `WIND_DIR_*` is keyframable because BBS rewrites `#define WIND_DIR_X 0.0 //[...]` into a real uniform (the name must also be registered in `lang/*.lang`).
 
@@ -132,62 +169,79 @@ The injection point differs per pack, the resulting numbers are deliberately ide
 hdir = normalize(WIND_DIR.xz)
 lean = hdir * 0.5 * |WIND_DIR| * heightWeight    // downwind lean (blocks)
 sway = offset * windStrength                     // the pack's own sway, untouched
-push = hdir_s * amp                              // sphere push, amp is below
+push = hdir_s * amp                              // sphere / region push
 
 worldPos.xz += sway + lean + push
 worldPos.y  += -|lean| * 0.10                    // a little dip only
 
-heightWeight: 0 → 1 for 1-block plants; 1 → 2 for the upper half of 2-block plants
+heightWeight: single-block plants 0 → 1; upper half of two-block plants 1 → 2
 ```
 
 With `|WIND_DIR| = 0` both `lean` and `push` vanish and the displacement is bit-identical to the untouched pack.
 
 ### 3. The wind-sphere math
 
-Per sphere (`d = vertex − centre`, radius `R`, `x = |d|/R`, `dd = x − 1`):
+One sphere (`d = vertex − centre`, radius `R`, `x = |d|/R`, `dd = x − 1`):
 
 ```glsl
 u    = |dd| / L
-band = exp(-3u) * max(0, 1 - u*u)         // 1 on the surface; exactly 0 for |dd| >= L
-infl = pow(band, falloff)                 // falloff = shell sharpness, higher = thinner
+band = exp(-3u) * max(0, 1 - u*u)         // 1 at the surface; exactly 0 at |dd| >= L
+infl = pow(band, falloff)                 // falloff = attenuation exponent, higher = tighter
 f    = (d / |d|) * strength * infl        // forces of several spheres add up as vectors
 
-L    = clamp(spd * 0.35 / R, shell, 1.0)              // falloff band width (×R)
-amp  = 1.6 * mag / (1.6 + mag),  mag = 0.5 * |f|      // soft knee → push (blocks)
+L    = clamp(spd * 0.35 / R, shell, 1.0)              // affected band width (×R)
+amp  = 1.6 * mag / (1.6 + mag),  mag = 0.5 * |f|       // soft knee → push (blocks)
 ```
 
-Each of the three numbers solves exactly one problem:
-
-| Quantity | Value | Solves |
+| Quantity | Value | What it solves |
 |---|---|---|
-| `L = spd × 0.35 / R` | distance the wind front travels in 0.35 s | the front crosses `L×R` blocks in exactly 0.35 s → **falloff time is independent of radius and speed** |
-| `max(0, 1-u²)` | zero at `u ≥ 1` | **strictly 0** at the centre and outside → truly hollow, grass always returns to its original shape |
-| `1.6·mag/(1.6+mag)` | asymptote 1.6 blocks | **no hard plateau** → stronger settings keep changing the result (it is not a `min`) |
+| `L = spd × 0.35 / R` | distance the wind front travels in 0.35 s | the front crosses `L×R` blocks in exactly 0.35 s → **recovery time is independent of radius and speed** |
+| `max(0, 1-u²)` | zero at `u ≥ 1` | **exactly 0** at the centre and outside → grass always returns to its original shape |
+| `1.6·mag/(1.6+mag)` | asymptote 1.6 blocks | **no hard plateau** → stronger settings keep changing the result |
 
-`spd` = centre speed + radius change rate (frame delta + 0.15 s EMA on the Java side), i.e. a continuous quantity; `shell` and `falloff` come from the form parameters.
-Every frame Java pushes the 8 nearest spheres as 65 uniforms (`wave{i}X/Y/Z/R/S/E/T/Spd` + `waveCount`, camera-relative), and the shader sums them.
+`spd` = centre speed + radius change rate (frame delta + 0.15 s smoothing on the Java side), i.e. a continuous quantity. Every frame Java pushes the 8 nearest spheres as 65 uniforms (`wave{i}X/Y/Z/R/S/E/T/Spd` + `waveCount`, camera-relative), and the shader sums them.
 
-### 4. Four hard constraints (break them and it breaks)
+### 4. The wind-region math
 
-| Constraint | Symptom if violated |
+Each region pushes 17 uniforms (`rg{i}X/Y/Z/HX/HY/HZ/DX/DY/DZ/E/T/S/QX/QY/QZ/QW/M`) + `regionCount`, for 4 slots.
+
+```glsl
+// world → the region's own frame (QX..QW is the rotation from the Form transform matrix)
+l = conj(rot) · (p - c);     q = l / h
+ddRaw = box ? max(|qx|,|qy|,|qz|) - 1 : length(q) - 1
+W  = T + max(k, 0)                       // affected band width
+prof = pow(exp(-3u) * max(0, 1-u*u), E)  // u = |dd| / W
+fadd += dv * prof                        // push
+```
+
+Centre, scale and rotation all come from MC's render matrix: `E = V⁻¹ · M` (`V` = camera view matrix, `M` = the stack matrix the form actually renders with). So an actor turning, a Form being rotated or scaled all line up, and no axis ever ends up mirrored.
+
+### 5. Hard rules (every one of these was a bug AI hit)
+
+| Rule | Symptom if violated |
 |---|---|
-| Add, never replace — never `mix` over the pack's own sway | grass snaps back the instant the wind passes |
+| Add, never cover — don't `mix` over the pack's own sway | grass snaps back the instant the wind passes |
 | Wind direction must not enter the noise sampling coordinates | IterationRP's noise is advected by `timer × direction` with `timer` in the thousands of seconds; changing the wind then shifts the noise field → the whole field twitches |
-| The lean is added in blocks, never multiplied by `windStrength` | the lean pulses with the gust noise and never matches Complementary's amplitude |
+| Add the lean in **blocks**, never multiply by `windStrength` | the lean pulses with the gust noise and never matches Complementary's amplitude |
 | Continuous quantities only: no per-tick velocities, no thresholds | 20 Hz steps → visible stutter |
+
+Two more, both about coordinates:
+
+* `form.transform.translate` **is not** a world offset. It lives in the local space *after* `rotateY(180 − yaw)`, so using it directly mirrors the sphere/region (X/Z flipped).
+* The render matrix **is not** world space either — it contains the camera's view rotation and camera-relative coordinates. Invert it first: `E = V⁻¹ · M`.
 
 ---
 
 ## Building
 
 You need **JDK 17** plus local BBS / Iris jars (not distributed with the repo): copy `local.properties.example` to
-`local.properties` and fill in `bbs_jar=` and `iris_jar=` (or use the `BBS_JAR` / `IRIS_JAR` environment variables).
+`local.properties` and fill in `bbs_jar=` / `iris_jar=` (or use the `BBS_JAR` / `IRIS_JAR` environment variables).
 
 ```bash
 gradlew remapJar
 ```
 
-The artifact lands in `build/libs/grasswave-1.0.1.jar`; drop it into `mods/`.
+The artifact lands in `build/libs/grasswave-1.1.0.jar`; drop it into `mods/`.
 
 Environment: **Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 
@@ -195,7 +249,8 @@ Environment: **Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 
 ```bash
 python tools/verify_patch.py       # do the patch anchors still hit? (never modifies a source pack)
-python tools/check_both_packs.py   # are both .gw files + Java + the installed jar in sync?
+python tools/check_both_packs.py   # are the two .gw files, the Java code and the installed jar in sync?
+python tools/check_shaders_static.py  # GLSL sanity after patching (definition order / braces / undefined calls)
 python tools/annotate_shots.py     # regenerate the annotated tutorial images in docs/images
 ```
 
@@ -203,14 +258,14 @@ python tools/annotate_shots.py     # regenerate the annotated tutorial images in
 
 ## Known limitations
 
-1. Wind-sphere data is **one frame late** (`RENDER_AFTER` runs after the terrain pass); invisible at 60 fps.
-2. At most **8 spheres**. The number is written three times (Java, shader, both `.gw` files) — change all together.
+1. Sphere / region data is **one frame late** (`RENDER_AFTER` runs after this frame's ground is drawn); imperceptible at 60 fps.
+2. At most **8 spheres** and **4 regions**; those numbers are written once each in Java, the shader and both `.gw` files — change all together.
 3. The patch hooks the shaderpack's **existing** foliage branches (vanilla materials / `mc_Entity`). Plants added by mods or resource packs that don't use those branches won't move.
 4. IterationRP ships with plant waving disabled; the patch **forces `WAVING_PLANTS` on** (otherwise the injected code isn't even compiled). `SHADOW_WAVING_PLANTS` stays off by default.
 5. The patcher **does not reload the shader** for you — select the new pack in the shader menu afterwards.
-6. The wind-sphere guides (3 rings + 3 axes) follow GrassWave's `show_guides`; they can optionally follow
-   **BBS Cubed**'s "IRL" visibility toggle (`follow_irl_visibility`, on by default). Turn it off and only
-   GrassWave's own switch matters; with Cubed absent the option has no effect.
+6. The guides (3 rings + 3 axes for a sphere, 12 edges + 3 axes + an arrow for a region) follow GrassWave's `show_guides`; they can optionally follow **BBS Cubed**'s "IRL" visibility toggle (`follow_irl_visibility`, on by default). Turn it off and only GrassWave's own switch matters; with Cubed absent the option has no effect.
+7. Positions come from inverting the render matrix; if a Form has been off-screen for more than 0.5 s it falls back to the actor position (the Form's own `translate` is ignored in that case).
+8. The wind sphere is isotropic: with a non-uniform Form scale its radius uses the average of the three axes.
 
 ---
 

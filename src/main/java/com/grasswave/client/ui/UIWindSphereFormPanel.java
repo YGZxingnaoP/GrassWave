@@ -8,18 +8,7 @@ import mchorse.bbs_mod.ui.framework.elements.input.UITrackpad;
 import mchorse.bbs_mod.ui.utils.UI;
 import mchorse.bbs_mod.ui.utils.values.UIValues;
 
-/**
- * 风球的参数面板。
- *
- * 半径      球面半径（空心球的壳在这个半径上）
- * 强度      正 = 向外推，负 = 向内吸
- * 壳体锐度  越小越接近实心球，越大越只有薄薄一层壳
- * 壳层厚度  影响范围相对半径的厚度（form.shell → uniform wave{i}T）
- *
- * ★ 「壳层厚度」原来漏了这一行：{@link WindSphereForm#shell} 一直存在、一直进 shader
- *   （WaveRegistry 把它塞进 wave{i}T、补丁里是 {@code shell = (t > 0.001) ? t : GW_SHELL}），
- *   但编辑器面板只加了 3 行 → 游戏里根本调不到。v1.0.1 补上，文案与其它三行一致（中文）。
- */
+/** 风球参数面板：半径 / 强度 / 壳体锐度 / 壳层厚度（四个都直接绑 form 里的值）。 */
 public class UIWindSphereFormPanel extends UIFormPanel<WindSphereForm> {
     public UITrackpad radius;
     public UITrackpad strength;

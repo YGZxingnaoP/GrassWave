@@ -3,7 +3,7 @@
   "id": "grasswave",
   "version": "${version}",
   "name": "GrassWave",
-  "description": "BBS addon: 风球（重物落地式的径向冲击风）+ 公共光影包补丁器。",
+  "description": "BBS addon: 风球（重物落地式的径向冲击风）+ 风区（框定区域内定向吹风）+ 公共光影包补丁器。",
   "authors": ["GrassWave"],
   "license": "MIT",
   "environment": "client",

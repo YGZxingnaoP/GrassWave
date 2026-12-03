@@ -3,17 +3,9 @@ package com.grasswave.client.compat;
 import java.lang.reflect.Method;
 
 /**
- * BBS Cubed 兼容层：读它的「IRL」可见性开关。
- *
- * Cubed 的开关是 {@code gbeic.bbsplusplus.ui.film.FilmVisibilityController.isIrlVisible()}：
- * 静态方法、**不持久化**（每次启动重置为 true），由光影面板右键菜单的「IRL」项切换。
- * IRL 自己也是被 Cubed 用 mixin 打断实现的（{@code IRLiteGuideVisibilityMixin}），
- * 我们不去 mixin Cubed 的类，只用反射读一下这个静态查询方法。
- *
- * 三条铁律：
- *   1. 没有 Cubed（ClassNotFoundException / NoSuchMethodException）→ 视为可见；
- *   2. 反射抛任何异常 → 视为可见；
- *   3. 结果缓存 ~500ms，免得每个风球每帧都反射一次（右键点一下最多 0.5 秒才生效，够用）。
+ * BBS Cubed 兼容层：反射读它的「IRL」可见性开关（静态方法、不持久化 + 面板右键菜单切换）。
+ * 三种情况一律视为可见：没装 Cubed、反射失败、结果不是 Boolean。结果缓存 500ms，
+ * 免得每个风球每帧都反射一次（右键点一下最多 0.5 秒才生效，够用）。
  */
 public final class CubedCompat {
     private static final String CONTROLLER = "gbeic.bbsplusplus.ui.film.FilmVisibilityController";

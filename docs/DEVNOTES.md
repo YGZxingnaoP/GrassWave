@@ -10,7 +10,56 @@
 
 BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公共光影包补丁器。
 
-**当前版本：v33**　交付物：`mods/GrassWave-1.0.1.jar`（已安装）
+**当前版本：v34**　交付物：`mods/GrassWave-1.1.0.jar`（已安装）
+
+
+### v34 这次改了什么（风箱 + 代码整理）
+
+新增 Form「风箱」（`WindRegionForm`）：框一块方盒 / 椭球，风箱内按 `(x,y,z)` 吹风。上限 4 个，与 8 个风球并存。
+**风球一行没改**（`GrassWaveOne` / `wave{i}*` 65 个 uniform / 风球行为全部原样）。
+
+| # | 内容 | 关键点 |
+|---|---|---|
+| 1 | `GuideGlState` | 参考线的 GL 状态机收成一份（framebuffer draw/read、viewport、shader、shaderColor、depthTest、depthMask、cull、blend、blendFuncSeparate）。全项目 `GL11.glGet*` 只允许出现在这里 |
+| 2 | `RegionRegistry` | 照 `WaveRegistry`：`beginFrame/submit/endFrame/getRG*`、IdentityHashMap、最近 4 个、endFrame 里相机相减、空槽位 `HX=HY=HZ=0` |
+| 3 | 53 个 uniform | 每风箱 13 个（`X/Y/Z/HX/HY/HZ/DX/DY/DZ/E/T/S/M`）× 4 + `regionCount`。名字在 Java 与两份 `.gw` 里逐字一致，改要一起改 |
+| 4 | 风箱 shader | `GrassWaveRegionAdd`（单风箱剖面）/ `GrassWaveRegionAccum`（4 区累加 + takeOver）/ `GrassWaveRegionForce` / `GrassWaveWind` |
+| 5 | 全局风向带 pos | Complementary：`GetWindRaw/GetWindRawAt/GetWindVectorAt/ApplyWindToWave(wave, lean, pos)`；IRP：`FoldOffsetToWind/GetWindLean/GetWindSwayDir/GetWindLift` 全部加 `pos` |
+| 6 | 线框 | 方状 12 条棱 + 3 轴、球状 3 个**椭球**环 + 3 轴、一根风向箭头（长 `3 格`，指向真实风向）。一律走 `WindSphereGuideRenderer.axis()`，**禁用 `Draw.fillBoxTo`**（Z 镜像） |
+| 7 | 版本 | `Patcher.VERSION = 35`、两份 `.gw` `@version 35`、模组 `1.1.0` —— **用户必须重打补丁** |
+
+**实测反馈后的四处修正（v1.1.0 定稿前）**
+
+| # | 问题 | 修法 |
+|---|---|---|
+| 1 | 风箱面板里另有一套「半长 X/Y/Z」，和 Form 自己的「变换 → 缩放」重复 | 面板里的三个半长**删掉**；`WindRegionForm.BASE_HALF = 3.0` 作基准，collector 推给 shader 的半长 = `3 × |scale|`，线框直接画基准半长（栈里自带 scale）。所以 scale 1 = 6 格见方，拉缩放就是拉箱子 |
+| 2 | `replace` 开关一开，草受到的力差一个量级 | 替换风箱原来只走「接管风向量」这条路、推力被丢掉（`fall` 只在有叠加风箱压住时才加回 `fadd`）。现在**推力不分模式**：所有风箱都 `fadd += dv * prof`，`replace` 只决定「要不要接管这块箱子里的全局风向」。`fall` 变量随之删除 |
+| 3 | 风箱默认 `dirX = 1` —— 一放下来就自己吹 +X | 三个分量默认全 `0.0`（长度 = 强度，0 = 关） |
+| 4 | 风向箭头指着反方向 | BBS form 模型空间的 **X 与 Z 都与世界相反**（= 绕 Y 轴转了 180°；`Draw.fillBoxTo` 的 Z 镜像坑是同一件事）。方盒/椭球对称看不出来，箭头是唯一有方向的几何 → `WindRegionGuideRenderer` 里 `MODEL_X = MODEL_Z = -1`。**实测教训：只翻一个轴会剩另一个反着**（翻了 Z 说 X 反、翻了 X 说 Z 反 —— 说明两个都反） |
+| 6 | 开关 `局部替换` 前后倾斜程度不一样 | 根因是**两条路的幅度限制不一样**：推力走 `GrassWaveApply` 的软膝 `1.6m/(1.6+m)`（受限），接管风向走 `mix(raw, D·0.76, takeOver)`（不受限）。现在改成 **替换只换方向、不改力度**：`mix(raw, (vrep/\|vrep\|)·\|raw\|, takeOver)` —— 长度原样保留，开关前后倾斜量完全一致，只改箱内顺风方向；全局风为 0 时没有长度可保留 → 什么也不发生（此时箱子仍靠推力工作） |
+| 7 | **风箱 / 风球的作用区域整体镜像**（线框对、受力在反方向） | 根因：MC 的 `EntityRenderDispatcher` 在实体位移之后乘了 `rotateY(180 - yaw)`，BBS 的 `MatrixStackUtils.applyTransform` 再把 form 的 translate/rotate/scale 叠进**那个局部空间**。而 `FilmWindCollector` 直接把 `transform.translate` 当世界偏移加在实体坐标上 → 方向必反（yaw = 0 时 X、Z 恰好镜像，就是箭头要翻 X/Z 的同一个原因；风球也一起错）。修法：见 §9 —— 猜 `Ry(180-yaw)` 也不对，最终改成反解视图矩阵 |
+| 8 | 想让箱子跟着 form 旋转 | `.gw` 每箱多 4 个 uniform（`rg{i}QX/QY/QZ/QW`，每箱 17 个、共 69 个），`GrassWaveRegionAdd` 进函数先做 `q = conj(rot)·(p-c) / h`，剖面全部在箱子自己的坐标系里算。箭头不再依赖任何"翻轴常量" |
+| 9 | ★ **作用区域与线框/实体整体错位（XZ 镜像）** | 最终结论（读 1.20.1 字节码确认）：`GameRenderer.renderWorld` 先把**视图矩阵**塞进栈 —— `multiply(Rx(camera.pitch))`、`multiply(Ry(camera.yaw + 180))`；`EntityRenderDispatcher.render` 再 `translate(x - camX, …)`（相机相对）。所以 form 看到的 `M = V × T(相机相对) × 实体旋转 × form`。**既不能把 M 当世界坐标（风球风箱全废），也不能自己猜 actor 旋转（MC 不在这里乘 `Ry(180-yaw)`，X/Z 一直镜像）**。唯一正确解：`E = V⁻¹ × M` —— 平移列 → 原点、三轴列长 → 缩放、归一化 3×3 → 旋转。落地为 `client/wave/FormWorldCache`：两个渲染器在 `render3D` 里（**与参考线开关无关**）把结果写进去，collector 每帧读；出屏超过 500ms 才回落到实体位置 |
+
+> 注：中途曾把风箱的「软边 / shell」删掉，用户实机确认**需要它**，已加回（`WindRegionForm.shell` → `rg{i}T`）。
+
+**定稿前的清理与补全**
+
+| 项 | 处理 |
+|---|---|
+| 死代码 | 删除 `FormOriginCache`（矩阵当世界坐标，错）、`FormSpace`（猜 `Ry(180-yaw)`，错）、`MODEL_X / MODEL_Z` 翻轴常量、`WindRegionForm.SHELL` 常量；`film collector` 里随之去掉没用到的 import |
+| 风球半径与缩放 | 线框画在 form 的栈里会随「变换 → 缩放」变大，之前受力半径没乘缩放 → 现在半径也乘三个轴列长的平均值 |
+| 注释里的旧结论 | 「v1 不支持旋转」全部改掉（风箱现在跟 form 一起转） |
+| README | 换成用户新截图（源图放 `docs/art/tuition/5..8*-源.png`，`tools/annotate_shots.py` 打红框 + ①②③ 后输出 `docs/images/03-sphere / 04-region / 05-region-rotated / 06-morph.webp`），参数说明改成直接说数值范围与效果，不用比喻；新增 `tools/check_readme_images.py` 检查 README 引用是否有缺失 / 孤儿图 |
+
+
+**两个实现细节偏离了 design 文字，但有据可依（都以 §1/§2 的"效果表"为准）**
+
+| 位置 | design 文字 | 实际实现 | 为什么 |
+|---|---|---|---|
+| 填充模式 | `dd = min(dd, 0.0)` 后再算 → "内部 prof = 1" | `dd = (fill) ? max(ddRaw, 0.0) : ddRaw` | 钳到负数时内部 `u = |dd|/W` 会涨到 >1、`band` 归零，整块只剩边界一圈（那是"壳"）；钳到 0 才得到"内部满风" |
+| `maskIn` | 用同一个 `dd` | 用**未钳**的 `ddRaw` | `spread = -HX` 要表现"中心最强、边界 0"就必须看得见内部深度；钳过之后 `-dd` 恒为 0，负 spread 全线失效 |
+| `regionCount = 0` | 一律"逐位一致" | `hl = (regionCount < 0.5) ? length(f.xz) : length(f)`，`push.y` 也按同一条件给 | design §3/§9 要求 `GrassWaveApply` 改 3D（风箱的 D 的 y 分量要能抬起草尖），而 3D 会顺带改变**风球**的竖直推力。用这两个条件句，`regionCount = 0` 时退回 v33 的纯水平推力，逐位一致 |
 
 
 ### v33 这次改了什么（先看这里）
@@ -54,9 +103,11 @@ BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公�
 | 把补丁打进光影包 | 游戏内设置页 → `风球（GrassWave）` → 在**源包列表**里点包 → 在**补丁列表**里点补丁 → 「一键补丁」→ 光影里重载 |
 | 从源码编译 | 先填 `local.properties`（见 §6.1）→ `gradle remapJar` → 产物在 `build/libs/` |
 | 检查补丁完整性 | `python verify_patch.py`（应 10/10/10/12 ok，0 miss） |
-| 检查两份包是否同步 | `python check_both_packs.py`（应 68 项全过，含已安装的 jar） |
+| 检查两份包是否同步 | `python check_both_packs.py`（应 132 项全过，含已安装的 jar） |
+| 补丁打完能不能过编译（离线静态） | `python tools/check_shaders_static.py`（展开 `#include` 后检查"先定义后调用"、括号配平、Complementary 不要用 `saturate`） |
 | 看效果示意 | 打开 `wind_demo.html`（浏览器直接打开，无依赖）——对比「指数回落 vs smoothstep 钉住峰值」 |
-| 看**风箱（区域定向风）**的设计 | `docs/DESIGN-windbox.md`（含两份补丁的精确锚点、uniform 契约、参考代码索引、踩坑记录） |
+| 看**风箱（风箱定向风）**的设计 | `docs/DESIGN-windbox.md`（含两份补丁的精确锚点、uniform 契约、参考代码索引、踩坑记录） |
+| 要把风箱**开工** | 把 `docs/PROMPT-windbox.md` 整段粘给执行者（自带硬约束、M0~M5 清单、验收 20 条、构建自检） |
 
 > 两个检查脚本路径都相对脚本自身解析，**在项目根目录或在 grasswave 里跑都可以**。
 
@@ -70,7 +121,7 @@ BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公�
 | | 光影包本身（`shaderpacks/`，属第三方，请自行下载） |
 
 **目录体积**：源码 + 脚本只有 0.1 MB；`.gradle/` + `build/` 占 56.6 MB，全是可再生成的构建缓存，
-要腾空间可以直接删（`mods\GrassWave-1.0.1.jar` 已经装好，删了不影响游戏，只是下次编译要重下依赖）。
+要腾空间可以直接删（`mods\GrassWave-1.1.0.jar` 已经装好，删了不影响游戏，只是下次编译要重下依赖）。
 
 进游戏后按 **§7 的顺序**验证，不要凭感觉。
 
@@ -739,7 +790,7 @@ export JAVA_HOME=/path/to/jdk17        # 需要 JDK 17
 ./gradlew remapJar                     # Windows: gradlew.bat remapJar
 ```
 
-产物在 `build/libs/grasswave-1.0.1.jar`，复制到 `mods/` 即可。
+产物在 `build/libs/grasswave-1.1.0.jar`，复制到 `mods/` 即可。
 
 - 只跑 `jar` 不会更新 `build\libs`（Loom 里最终产物由 `remapJar` 产出）。
 - 编译时只有一条 unchecked 警告（Iris API 泛型擦除），没有错误。
