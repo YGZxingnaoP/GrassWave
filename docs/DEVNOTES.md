@@ -10,7 +10,114 @@
 
 BBS 插件 + 一个「风球」Form（重物落地式的径向冲击风）+ 公共光影包补丁器。
 
-**当前版本：v34**　交付物：`mods/GrassWave-1.1.0.jar`（已安装）
+**当前版本：v40**　交付物：`mods/GrassWave-1.1.0.jar`（已安装）
+
+
+### v40 这次改了什么（IRP 高草"上段越推越多、中间断开"，**要重打补丁**）
+
+不是顶面高度的问题，是**采样点被自己的位移推着走**。IRP 的注入顺序是：
+
+```
+(1) worldPos.xz += 摆动            ← 先动了
+(2) worldPos.xz += 顺风倒伏         ← 又动了（上段 heightWeight = 2，动得最多）
+(3) 用 worldPos.xyz 去采样风球 / 风箱
+```
+
+也就是风箱是拿**已经被吹歪之后的坐标**判定的。上段先被推 0.5~1 格，采样点跟着漂，
+在 `spread` 过渡带里 `prof` 就变了 → 上段拿到更多力 → 上段推得更远 → 中间断开。
+这是个正反馈：位移 → 采样 → 更大的位移。
+
+comp 没这个毛病：`GrassWaveApply` / `ApplyWindToWave` 传的是 `playerPos.xyz + cameraPosition.xyz`，
+即**位移之前**的原始坐标。
+
+| # | 修法 |
+|---|---|
+| 1 | IRP 在动 `worldPos` 之前先存一份 `vec3 gwSamplePos = worldPos.xyz;` |
+| 2 | 所有**采样**都用它：风箱梳理 `GrassWaveComb`、风箱倒伏 `GrassWaveRegionLean`、风球 `GrassWavePush`、全局倒伏 `GetWindLean`、升降气流 `GetWindLift`、风箱竖直 `GrassWaveRegionLift` |
+| 3 | 位移仍然照旧累加到 `worldPos` 上（顺序、量级都没变） |
+| 4 | 版本 `Patcher.VERSION = 40`、两份 `.gw` `@version 40` —— **必须重打补丁** |
+
+
+### v39 这次改了什么（IRP 两格高植物从中间断裂，**要重打补丁**）
+
+v38 把风箱的竖直采样改成了"植物根部 Y"，但根部 Y 是 `floor(worldPos.y)`（上段再减 1）。接缝那一层有
+**两枚重合顶点**（下段顶边 / 上段底边），`floor` 让它们算出不同的根部 Y：
+
+```
+根部 y = n：下段顶点 y = n, n+1；上段顶点 y = n+1, n+2
+  下段：floor(n)=n，floor(n+1)=n+1
+  上段：floor(n+1)-1=n，floor(n+2)-1=n+1
+  → 接缝（y=n+1）：下段算 n+1，上段算 n —— 差 1 格 → prof 不同 → 中间裂开
+```
+
+| | 箱顶面正好卡在接缝层时的接缝两侧推力 |
+|---|---|
+| v38 `floor(y)` / `floor(y)-1` | 0.0000 格 vs 0.5000 格 → **差半格，裂开** |
+| v39 `floor(y - 0.5)` | 0.5000 格 vs 0.5000 格 → **连续** |
+
+修法：两份 `.gw` 都改成 `floor(y - 0.5)`，并把"上段减一格"的特判**删掉**（不再需要看 mat / mc_Entity）：
+
+```
+下段：floor(n-0.5)=n-1，floor(n+1-0.5)=n
+上段：floor(n+1-0.5)=n，floor(n+2-0.5)=n+1
+→ 接缝两边都是 n
+```
+
+顺带的好处：采样点整体贴近根部 0.5 格，`prof` 不再随顶点高度漂。
+
+> 为什么 comp 看起来没事、IRP 裂：两边其实是同一个公式，只是 comp 下段只有**顶边**参与位移
+> （包自带 `gl_MultiTexCoord0.t < mc_midTexCoord.t || fract(y+0.21) > 0.26` 的判定），
+> 而 IRP 是每枚顶点都按 `heightWeight` 位移 —— 露馅的就成了 IRP。修完两边一致。
+
+复刻脚本：`build/tmp/seam_check.py`（接缝一致性）、`build/tmp/region_v38_check.py`（上下段推力）。
+
+
+### v38 这次改了什么（风箱对两格高植物的竖直采样，**要重打补丁**）
+
+问题：风箱的 `prof` 是按**顶点**坐标算的，竖直方向也参与。两格高植物的上段顶点比下段高 1 格 → 拿到更小的 `prof`，再乘 1.0→2.0 的直线倍率，结果"下半身倒、上半身直立"。用 Python 复刻剖面算过：
+
+| 箱子竖直半长 | 草顶（离箱心 1.8）在 spread=0 时 |
+|---|---|
+| 3.0（默认 scale 1） | 0.5 格（正常，整株一致） |
+| 1.5（Y 压到 0.5） | **0.010 格**（只有正常值的 2%） |
+| 1.0（Y 压到 0.34） | **0.000 格**（上段完全不动） |
+
+spread 只是把这段梯度拉宽（spread=2 时上段从 1% 抬到 28%），负 spread 直接归零 —— 治不了根。
+
+| # | 修法 | 关键点 |
+|---|---|---|
+| 1 | 风箱采样点改成**植物根部**的 Y | 整株一个推力 → 上段是干净的一次线性倒伏，和全局风同观感（全局风的倒伏量与高度无关，只由 `waveMult` 那条直线管高度） |
+| 2 | 根部 Y 怎么拿 | comp：`DoWave()` 里按 mat 算 —— 上段 `mat == 10021`（独立的"上层植被"方块）要**往下退一格**，其余用 `floor(worldPos.y)`；IRP：注入点本来就知道 `mc_Entity.x`（7020 下段 / 7021 上段） |
+| 3 | 为什么不用"顶点所在方块的中心" | 试过：接缝处下段顶边与上段底边是**两枚重合顶点**，各自取自己方块的中心 → `prof` 不同 → 草从中间裂开。必须整株用同一个 Y |
+| 4 | 为什么走文件级变量 | `.gw` 里 `playerPos.xyz += wave * waveMult;` 那个 swap 会**同时命中** `DoWave_Foliage` 与 `DoWave_Leaves`（两行一模一样），只给一个加参数会编译不过 → 在 `grasswave.glsl` 顶部声明 `float gwPlantBaseY;`，`DoWave()` 写、`GrassWaveApply` 读 |
+| 5 | 没变的 | 水平方向仍然逐顶点采样（箱子的水平边界一点没变）；风球仍然逐顶点（球面梯度就是它的形状）；盒内 `prof` 恒为 1 —— **没有任何内部衰减** |
+| 6 | 版本 | `Patcher.VERSION = 38`、两份 `.gw` `@version 38` —— **必须重打补丁** |
+
+复刻脚本留在 `build/tmp/region_twoblock.py`（逐顶点 vs 整格对比）、`build/tmp/region_v38_check.py`。
+
+
+### v37 这次改了什么（风箱的拉伸逻辑与全局风对齐，**要重打补丁**）
+
+起因：默认参数下风箱的「拉伸」一眼就看得出和全局风不是一路。查完代码，是三处实现差异（不是观感问题）：
+
+| # | 问题 | 修法 |
+|---|---|---|
+| 1 | **力度口径不同**：全局 `5.0 × 0.1` = 0.5 格/单位强度且无上限；风箱走软膝 `1.6m/(1.6+m)`，dir=1 只有 0.381 格，封顶 1.6 格 | 风箱改成线性 `GW_REGION_LEAN = 0.50`（格 / 每单位 `\|dir\|`），和全局同一个口径、**不走软膝**。风球保持 v33 那套软膝 —— 球的手感一行没动 |
+| 2 | **球和箱会互相抵消**：`f = 球 + 箱` 求和后再按合力归一化，方向相反时两股力一起归零；而且 `hl = (regionCount<0.5) ? length(f.xz) : length(f)` 让「场景里多了一个风箱」把已有风球的力度改掉 | 球、箱各自算推力再相加（`pushSp` / 风箱梳理两路）。`hl` 恒取 `length(fSp.xz)`，那条 `regionCount` 分支删除 |
+| 3 | **方向逻辑不同**：全局 `ApplyWindToWave` 是"重建"（沿顺风投影 + 倒伏，侧向压到 0.35），风箱只是往 `wave` 上加一个常向量 → 盒内草"歪着还在自己乱摆" | 风箱也走同一套梳理式：`combed = D*(along + GW_REGION_LEAN*hRg) + P*(cross*WIND_CROSS_SCALE)`，用 `profSum`（覆盖率）加权。沿 `dir` 的投影**原样保留** → 振荡不丢、推力消失不会「啪」地弹回 |
+
+**明确不做的**：盒内 `prof` 恒为 1 → 满力，**任何内部衰减都被禁止**（填充模式就是"整块地满风"）。盒外 `profSum = 0` → 一个字节都不动，`regionCount = 0` 时仍与 v33 逐位一致。
+
+顺着改的连带项：
+
+| 项 | 内容 |
+|---|---|
+| `profSum` | `GrassWaveRegionAdd` 多一个 `inout float profSum`，`GrassWaveRegionAccum` 多一个 `out float profSum`（两份 `.gw` 同步）——只用于风箱梳理的权重，不参与 `fadd` |
+| IRP 三个新函数 | `GrassWaveRegionLean`（0.5 × dir.xz）、`GrassWaveRegionLift`（0.5 × dir.y）、`GrassWaveComb`（盒内梳理）。`GrassWavePush` 只剩风球 |
+| IRP 施加顺序 | 梳理放在**全局 `FoldOffsetToWind` 之后**（和 comp 一致：全局先混、盒内由风箱说了算）。顺手补了风箱的水平下沉 `-length(regionLean) * WIND_DIP`，以前 IRP 里漏了这条 |
+| IRP 竖直口径 | 以前 `regionF.y`（= dir.y 原值，1 格/单位）直接加，comp 是 0.381 格/单位 → 现在两边统一为 `0.5 × dir.y` |
+| 版本 | `Patcher.VERSION = 37`、两份 `.gw` `@version 37` —— **必须重打补丁** |
+| 校验器 | `check_both_packs.py` 里那批 v34 的断言同步改成 v37 的（球/箱分离、梳理式、profSum 贯通、IRP 顺序） |
 
 
 ### v34 这次改了什么（风箱 + 代码整理）

@@ -157,9 +157,10 @@ The two packs hook different places, with deliberately identical values:
 
 | | Complementary | IterationRP |
 |---|---|---|
-| Hook | the `wave` vector in `DoWave_Foliage()` (`wave.xz += push`) | `worldPos` in `WavingPlants()` |
+| Hook | the `wave` vector in `DoWave_Foliage()` (sphere adds, region combs) | `worldPos` in `WavingPlants()` (sway / lean / push added in turn) |
 | Lean | `WIND_LEAN_FOLIAGE(5.0) × 0.1` = **0.5 blocks** | `WIND_LEAN_BLOCKS` = **0.5 blocks** |
 | Vertical | `-\|lean\| × 0.10`, airflow `0.06/block` | same |
+| Sample point | the original world position, **before** any displacement | same (saved as `gwSamplePos` first) |
 
 `WIND_DIR_*` is keyframable because BBS rewrites `#define WIND_DIR_X 0.0 //[...]` into a real uniform (the name must also be registered in `lang/*.lang`).
 
@@ -167,17 +168,20 @@ The two packs hook different places, with deliberately identical values:
 
 ```glsl
 hdir = normalize(WIND_DIR.xz)
-lean = hdir * 0.5 * |WIND_DIR| * heightWeight    // downwind lean (blocks)
+lean = hdir * 0.5 * |WIND_DIR| * heightWeight    // downwind lean (blocks), whole field
 sway = offset * windStrength                     // the pack's own sway, untouched
-push = hdir_s * amp                              // sphere / region push
 
-worldPos.xz += sway + lean + push
-worldPos.y  += -|lean| * 0.10                    // a little dip only
+push   = (f / |f|) * amp                          // sphere: vector add + soft knee, capped at 1.6 blocks
+combed = dir * (along + 0.5*|dir|) + side * (cross * 0.35)   // region: combing (keeps the oscillation)
+wave.xz = mix(wave.xz + push.xz, combed + push.xz, profSum)  // region: weighted by coverage, 0 outside
+
+worldPos    += wave * heightWeight                // wave already holds sway / lean / push
+worldPos.y  += -(|lean| + |horizontal push|) * 0.10   // a little dip only
 
 heightWeight: single-block plants 0 → 1; upper half of two-block plants 1 → 2
 ```
 
-With `|WIND_DIR| = 0` both `lean` and `push` vanish and the displacement is bit-identical to the untouched pack.
+With `|WIND_DIR| = 0` and `regionCount = 0` both `lean` and `push` vanish and the displacement is bit-identical to the untouched pack.
 
 ### 3. The wind-sphere math
 
@@ -211,16 +215,34 @@ l = conj(rot) · (p - c);     q = l / h
 ddRaw = box ? max(|qx|,|qy|,|qz|) - 1 : length(q) - 1
 W  = T + max(k, 0)                       // affected band width
 prof = pow(exp(-3u) * max(0, 1-u*u), E)  // u = |dd| / W
-fadd += dv * prof                        // push
+fadd += dv * prof                        // prof = 1 inside → full force, no interior falloff
 ```
 
 Centre, scale and rotation all come from MC's render matrix: `E = V⁻¹ · M` (`V` = camera view matrix, `M` = the stack matrix the form actually renders with). So an actor turning, a Form being rotated or scaled all line up, and no axis ever ends up mirrored.
 
-### 5. Hard rules (every one of these was a bug AI hit)
+**Magnitude is aligned with the global wind** (v37):
+
+| | Global wind | Wind region | Wind sphere |
+|---|---|---|---|
+| Per unit of strength | `5.0 × 0.1` = **0.5 blocks** | `0.5 × \|dir\|` = **0.5 blocks** | soft knee, capped at 1.6 blocks |
+| Direction | combed into one downwind axis (sideways ×0.35) | same combing (sideways ×0.35) | radially out of the centre |
+| Stacking | whole field | one more copy inside the box | one more copy near the surface |
+
+- **Spheres and regions are computed separately and then added** — opposing directions no longer cancel each other out (before v37 they were summed and normalised together, which could zero both).
+- The region's combing only changes the **direction distribution**; the projection along `dir` is kept as-is (the oscillation stays) — so the grass never snaps back when the push disappears.
+- Inside the box `prof` is always 1 → **full force, no interior falloff at all**; outside `profSum = 0` → not a single byte changes.
+- Membership is decided by the **plant's base** Y, and that base is `floor(y - 0.5)`:
+  - the seam layer has **two coincident vertices** (lower block's top edge / upper block's bottom edge); with `floor(y)` they resolve to bases 1 block apart → different `prof` → the plant splits in the middle;
+  - `floor(y - 0.5)` gives both of them the same base, so the whole plant gets one push and two-block grass bends as one straight line.
+- **All sampling uses the position before any displacement.** Push, lean and lift are evaluated at the vertex's original world position. Sampling at the already-displaced position turns into a `displace → sample → displace more` feedback loop (the upper half has `heightWeight = 2` and moves first, so it gets pushed further and further → the plant tears).
+
+### 5. Hard rules (six of them — every one of these was a bug AI hit)
 
 | Rule | Symptom if violated |
 |---|---|
-| Add, never cover — don't `mix` over the pack's own sway | grass snaps back the instant the wind passes |
+| Add only — never replace the whole sway with a constant | grass snaps back the instant the wind passes (combing keeps the projection along `dir`, which is why it is safe) |
+| Sample **before** displacing | `displace → sample → displace more` feedback: the upper half drifts into/out of the `spread` band and gets pushed further and further → tears in the middle |
+| The base Y must be `floor(y - 0.5)`, not `floor(y)` | the two coincident seam vertices end up 1 block apart → different `prof` → the plant splits in the middle |
 | Wind direction must not enter the noise sampling coordinates | IterationRP's noise is advected by `timer × direction` with `timer` in the thousands of seconds; changing the wind then shifts the noise field → the whole field twitches |
 | Add the lean in **blocks**, never multiply by `windStrength` | the lean pulses with the gust noise and never matches Complementary's amplitude |
 | Continuous quantities only: no per-tick velocities, no thresholds | 20 Hz steps → visible stutter |

@@ -75,7 +75,10 @@ def read(path):
 
 version = re.search(r"VERSION = (\d+)", read(JAVA["Patcher"])).group(1)
 
-add("补丁版本是 36", version == "36", "实际 %s" % version)
+gw_versions = set(re.findall(r"@version (\d+)", read(GW["Complementary"]) + read(GW["IterationRP"])))
+
+add("补丁版本 = .gw 的 @version（%s）" % version, gw_versions == {version},
+    "实际 .gw %s" % ("/".join(sorted(gw_versions)) or "无"))
 add("模组版本是 1.1.0", re.search(r"mod_version=([\d.]+)", read(GRADLE_PROPS)).group(1) == "1.1.0",
     "实际 %s" % re.search(r"mod_version=([\d.]+)", read(GRADLE_PROPS)).group(1))
 
@@ -127,12 +130,31 @@ for label, path in GW.items():
     if label == "Complementary":
         body = func_body(t, "GrassWaveApply")
         code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)   # 去掉注释再判，注释里提到 mix 不算
-        add(label + " 叠加式 apply (wave.xz += push)", "wave.xz += push.xz;" in code)
-        add(label + " apply 代码里没有 mix 掉原摆动", "mix(" not in code,
-            "" if "mix(" not in code else "函数体内仍有 mix")
-        add(label + " apply 有 3D 力 + 无区域时退回纯水平",
-            "float hl = (regionCount < 0.5) ? length(f.xz) : length(f);" in code and
-            "((regionCount < 0.5) ? 0.0 : push.y) - length(push.xz) * GW_DIP" in code)
+        add(label + " 球与箱各自算再相加（不再先求和归一化）",
+            "vec3 fSp = GrassWaveForce(p);" in code and
+            "GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, gwPlantBaseY), fRg, vrep, takeOver, profSum);" in code)
+        add(label + " 球：加法 + 软膝，hl 只取水平（加风箱不改球的手感）",
+            "float hlSp = length(fSp.xz);" in code and
+            "pushSp = (fSp / hlSp) * amp;" in code and
+            "wave.xz += pushSp.xz;" in code)
+        add(label + " 不再用 regionCount 切换 hl", "? length(f.xz) : length(f);" not in t)
+        add(label + " 箱：梳理式，按 profSum 加权（盒外一个像素都不动）",
+            "float cover = clamp(profSum, 0.0, 1.0);" in code and
+            "vec2 combed = D * (along + GW_REGION_LEAN * hRg) + P * (cross * WIND_CROSS_SCALE);" in code and
+            "wave.xz = mix(wave.xz, combed, cover);" in code)
+        add(label + " 箱幅度与全局同档（0.5 / 单位 |dir|，不走软膝）",
+            "#define GW_REGION_LEAN 0.50" in t and "GW_REGION_LEAN * hRg" in code)
+        add(label + " profSum 贯通 RegionAdd / Accum",
+            "inout float profSum) {" in t and "out float profSum) {" in t and
+            t.count("occAdd, occRep, profSum);") == 4)
+        add(label + " 风箱按植物根部采样（整株一个推力，接缝连续）",
+            "vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {" in t and
+            "p.y = baseY + 0.5 - cameraPosition.y;" in t and
+            "GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, gwPlantBaseY), fRg, vrep, takeOver, profSum);" in code)
+        add(label + " 风球仍然逐顶点采样（球面梯度不动）", "vec3 fSp = GrassWaveForce(p);" in code)
+        add(label + " 根部 Y 走文件级变量（不动 DoWave_* 签名）",
+            "float gwPlantBaseY;" in t and
+            "gwPlantBaseY = floor(worldPos.y - 0.5);" in t)
         add(label + " 全局风 ApplyWindToWave 保持原样", "wave.xz = mix(wave.xz, dir, blend * hFrac);" in t)
         add(label + " 全局风带 pos 参数", "vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 pos)" in t and
             "wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE, playerPos.xyz + cameraPosition.xyz);" in t and
@@ -141,17 +163,38 @@ for label, path in GW.items():
     else:
         body = func_body(t, "GrassWavePush")
         code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
-        add(label + " 推力返回格数、由调用方直加", "return (f / fl) * (amp * heightWeight);" in code)
-        add(label + " 推力含风区（xz）", "GrassWaveForce(p) + GrassWaveRegionForce(p)" in code)
-        add(label + " 推力不经过 windStrength", "GrassWavePush(worldPos.xyz, heightWeight * windFade);" in t)
+        add(label + " 球推力返回格数、由调用方直加", "return (f / fl) * (amp * heightWeight);" in code)
+        add(label + " 球推力只算风球（箱已分离）", "GrassWaveForce(p).xz" in code and
+            "GrassWaveRegionForce" not in code)
+        add(label + " 箱水平推力单独注入（0.5 × dir，与全局同档）",
+            "vec2 regionLean = GrassWaveRegionLean(gwSamplePos, plantBaseY, heightWeight * windFade);" in t and
+            "return fadd.xz * (WIND_LEAN_BLOCKS * heightWeight);" in t)
+        add(label + " 箱竖直分量单独注入（0.5 × dir.y）",
+            "worldPos.y  += GrassWaveRegionLift(gwSamplePos, plantBaseY, heightWeight * windFade);" in t and
+            "return fadd.y * (WIND_LEAN_BLOCKS * heightWeight);" in t)
+        add(label + " 盒内梳理摆动方向（在全局 fold 之后，和 comp 同顺序）",
+            "worldPos.xz += GrassWaveComb(FoldOffsetToWind(offset, gwSamplePos), gwSamplePos, plantBaseY) * windStrength;" in t and
+            "return mix(off, combed, cover);" in t)
+        add(label + " profSum 贯通 RegionAdd / Accum",
+            "inout float profSum) {" in t and "out float profSum) {" in t and
+            t.count("occAdd, occRep, profSum);") == 4)
+        add(label + " 风箱按植物根部采样（整株一个推力，接缝连续）",
+            "vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {" in t and
+            "p.y = baseY + 0.5 - cameraPosition.y;" in t and
+            t.count("GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, baseY), fadd, vrep, takeOver, profSum);") == 3 and
+            "float plantBaseY = floor(worldPos.y - 0.5);" in t)
+        add(label + " 采样用位移前的坐标（否则 位移→采样→更大位移 正反馈）",
+            "vec3 gwSamplePos = worldPos.xyz;" in t and
+            "worldPos.xz += GrassWavePush(gwSamplePos, heightWeight * windFade) + regionLean;" in t and
+            "GetWindLift(gwSamplePos)" in t and
+            "GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade, gwSamplePos)" in t)
+        add(label + " 推力不经过 windStrength", "GrassWavePush(gwSamplePos, heightWeight * windFade)" in t)
         add(label + " 推力不再混进 grassWave", "GrassWaveIRP" not in t)
         add(label + " 固定增益常量已删", "GW_IRP_PUSH_GAIN" not in t and "GW_IRP_LEAN" not in t)
-        add(label + " 原包风仍然是 offset*windStrength",
-            "worldPos.xz += FoldOffsetToWind(offset, worldPos.xyz) * windStrength;" in t)
-        add(label + " 代码里没有 mix 掉原摆动", "mix(" not in code,
+        add(label + " 原包风仍然是 offset*windStrength（没被乘进推力）",
+            "GrassWaveComb(FoldOffsetToWind(offset, gwSamplePos), gwSamplePos, plantBaseY) * windStrength;" in t)
+        add(label + " 球推力函数里没有 mix 掉原摆动", "mix(" not in code,
             "" if "mix(" not in code else "函数体内仍有 mix")
-        add(label + " 竖直分量单独注入（风区 y）",
-            "worldPos.y  += regionF.y * heightWeight * windFade;" in t)
         add(label + " 各风函数都带 pos",
             "vec2 FoldOffsetToWind(vec2 offset, vec3 pos)" in t and
             "vec2 GetWindLean(vec2 fallback, float heightWeight, float fade, vec3 pos)" in t and
@@ -166,7 +209,7 @@ for label, path in GW.items():
             "vec2 uv = (worldPos.xz + timer * vec2(5.0, -1.0)) * 0.05;" not in t)
         add(label + " 倒伏按格给(WIND_LEAN_BLOCKS)", "#define WIND_LEAN_BLOCKS 0.50" in t)
         add(label + " 倒伏量不乘 windStrength",
-            "GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade, worldPos.xyz)" in t)
+            "GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade, gwSamplePos)" in t)
         add(label + " 高度权重 heightWeight 存在",
             "float heightWeight = step(gl_MultiTexCoord0.y, mc_midTexCoord.y);" in t)
         add(label + " 竖直项不再用 windLean 的 cos", "cos(max(abs(windLean.x) * 2.0" not in t)

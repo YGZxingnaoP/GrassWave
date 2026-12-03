@@ -2,7 +2,7 @@
 @name Complementary
 @minpack r5.5+
 @tested r5.9.3 / r5.8.1
-@version 36
+@version 40
 
 @file shaders/lib/misc/windControl.glsl
 <<<
@@ -120,6 +120,11 @@ vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 pos) {
 #ifndef INCLUDE_GRASSWAVE_C
 #define INCLUDE_GRASSWAVE_C
 
+/* 风箱竖直采样的基准：植物根部所在方块的 Y（由 wavingBlocks.glsl 的 DoWave() 每帧写入）。
+   ★ 为什么不做成参数：`playerPos.xyz += wave * waveMult;` 那个 swap 会同时命中
+     DoWave_Foliage 与 DoWave_Leaves（两行一模一样），只给一个加参数会编译不过。 */
+float gwPlantBaseY;
+
 /* ============================================================================
    GrassWave 风球 + 风箱（Complementary 公共包版）
    ----------------------------------------------------------------------------
@@ -170,7 +175,9 @@ uniform float rg4X; uniform float rg4Y; uniform float rg4Z; uniform float rg4HX;
 #define GW_TAU      0.35   // 回落时间常数 τ（秒）：从峰值掉到 5% 约用 0.72τ（先快后慢）
 #define GW_TAIL_MAX 1.00   // e 折宽度上限（×R）；<=1 保证球心处 band 严格为 0（真·空心）
 #define GW_DIP      0.10   // 被压弯时草尖下沉比例（与 test 的 WIND_DIP 一致）
-#define GW_PUSH_CAP 1.60   // 单次推力的软上限（格）：小值近似线性，超过才慢慢压平（不是硬平台）
+#define GW_PUSH_CAP 1.60   // **风球**推力的软上限（格）：小值近似线性，超过才慢慢压平（不是硬平台）
+#define GW_REGION_LEAN 0.50 // 风箱水平倒伏（格 / 每单位 |dir|）= 全局 WIND_LEAN_FOLIAGE(5.0) × 0.1
+                            // ★ 风箱**不走**软膝：dir 填多长就倒多少，和全局风同一个口径
 /* 强度换算：strength = 1 的球面推力 ≈ 0.38 格 ≈ 全局风向量长度 0.76，
    所以替换模式的风箱向量长度取 0.76 × |D| —— 同一个 strength 数字在球 / 叠加 / 替换三处手感一致。 */
 #define GW_REGION_WIND_SCALE 0.76
@@ -235,12 +242,28 @@ vec3 GrassWaveForce(vec3 p) {
        W = max(shell, 1e-3) + max(k, 0)     k = spread / min(H)（"格" → dd 的换算基准）
    所以 spread > 0 往外扩、spread < 0 只弱化边界内侧。 */
 
+/* 风箱的采样点：水平逐顶点，竖直用**植物根部**的 Y（整株一个推力）。
+   ★ 为什么不能用顶点 Y：两格高植物的上段顶点比下段高 1 格 → prof 更小，再乘 1.0→2.0 的
+     直线倍率，就变成"下半身倒、上半身直立"（箱子越扁越明显，箱 Y 半长 1.0 时上段只剩 0~2%）。
+   ★ 为什么不能用方块中心：接缝处下段顶边与上段底边是两枚重合顶点，各自取自己方块的中心
+     → prof 不同 → 草从中间裂开。整株用同一个「根部 Y」才既连续又均匀。
+   ★ baseY = 植物根部所在方块的 Y（上段方块的 floor 减 1 得到）。
+   ★ worldPos 必须是绝对世界坐标；相机相对转换在这里做，避免远处 float 精度丢失。 */
+vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {
+    vec3 p = worldPos - cameraPosition;
+
+    p.y = baseY + 0.5 - cameraPosition.y;
+
+    return p;
+}
+
 /* 单个风箱的贡献。p = 相机相对坐标；m 的 bit0 = 方状、bit1 = 填充、bit2 = 替换。
    空槽位第一句就返回：HX 是归一化基准，为 0 会除零。
    rot = 箱子局部的旋转（世界 ← 局部）：form / actor 转了，箱子就跟着转。 */
 void GrassWaveRegionAdd(vec3 p, vec3 c, vec3 h, vec3 dv, vec4 rot,
                         float e, float t, float s, float m,
-                        inout vec3 fadd, inout vec3 vrep, inout float occAdd, inout float occRep) {
+                        inout vec3 fadd, inout vec3 vrep, inout float occAdd, inout float occRep,
+                        inout float profSum) {
     if (h.x <= 0.001) return;
 
     float box     = mod(m, 2.0);                 // bit0 方状
@@ -279,6 +302,7 @@ void GrassWaveRegionAdd(vec3 p, vec3 c, vec3 h, vec3 dv, vec4 rot,
     /* 推力不分模式：叠加 / 替换都给 dv × prof —— 开关只决定"要不要接管全局风向"，
        否则一开替换推力就没了，两种状态的手感会差一个量级。 */
     fadd += dv * prof;
+    profSum += prof;        // 覆盖率：0 = 不在箱内，1 = 满力（多个箱相加，调用方 clamp）
 
     if (replace > 0.5) {
         occRep += occ;
@@ -290,34 +314,24 @@ void GrassWaveRegionAdd(vec3 p, vec3 c, vec3 h, vec3 dv, vec4 rot,
 
 /* 4 个风箱累加：fadd = 所有风箱的推力之和，vrep = 替换风向量，takeOver = 接管比例。
    regionCount < 0.5 时三者全为 0 —— 调用方因此逐位不变。 */
-void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOver) {
+void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOver, out float profSum) {
     fadd = vec3(0.0);
     vrep = vec3(0.0);
     takeOver = 0.0;
+    profSum = 0.0;
 
     if (regionCount < 0.5) return;
 
     float occAdd = 0.0;
     float occRep = 0.0;
 
-    if (rg1HX > 0.001) GrassWaveRegionAdd(p, vec3(rg1X, rg1Y, rg1Z), vec3(rg1HX, rg1HY, rg1HZ), vec3(rg1DX, rg1DY, rg1DZ), vec4(rg1QX, rg1QY, rg1QZ, rg1QW), rg1E, rg1T, rg1S, rg1M, fadd, vrep, occAdd, occRep);
-    if (GW_REGION_COUNT > 1 && rg2HX > 0.001) GrassWaveRegionAdd(p, vec3(rg2X, rg2Y, rg2Z), vec3(rg2HX, rg2HY, rg2HZ), vec3(rg2DX, rg2DY, rg2DZ), vec4(rg2QX, rg2QY, rg2QZ, rg2QW), rg2E, rg2T, rg2S, rg2M, fadd, vrep, occAdd, occRep);
-    if (GW_REGION_COUNT > 2 && rg3HX > 0.001) GrassWaveRegionAdd(p, vec3(rg3X, rg3Y, rg3Z), vec3(rg3HX, rg3HY, rg3HZ), vec3(rg3DX, rg3DY, rg3DZ), vec4(rg3QX, rg3QY, rg3QZ, rg3QW), rg3E, rg3T, rg3S, rg3M, fadd, vrep, occAdd, occRep);
-    if (GW_REGION_COUNT > 3 && rg4HX > 0.001) GrassWaveRegionAdd(p, vec3(rg4X, rg4Y, rg4Z), vec3(rg4HX, rg4HY, rg4HZ), vec3(rg4DX, rg4DY, rg4DZ), vec4(rg4QX, rg4QY, rg4QZ, rg4QW), rg4E, rg4T, rg4S, rg4M, fadd, vrep, occAdd, occRep);
+    if (rg1HX > 0.001) GrassWaveRegionAdd(p, vec3(rg1X, rg1Y, rg1Z), vec3(rg1HX, rg1HY, rg1HZ), vec3(rg1DX, rg1DY, rg1DZ), vec4(rg1QX, rg1QY, rg1QZ, rg1QW), rg1E, rg1T, rg1S, rg1M, fadd, vrep, occAdd, occRep, profSum);
+    if (GW_REGION_COUNT > 1 && rg2HX > 0.001) GrassWaveRegionAdd(p, vec3(rg2X, rg2Y, rg2Z), vec3(rg2HX, rg2HY, rg2HZ), vec3(rg2DX, rg2DY, rg2DZ), vec4(rg2QX, rg2QY, rg2QZ, rg2QW), rg2E, rg2T, rg2S, rg2M, fadd, vrep, occAdd, occRep, profSum);
+    if (GW_REGION_COUNT > 2 && rg3HX > 0.001) GrassWaveRegionAdd(p, vec3(rg3X, rg3Y, rg3Z), vec3(rg3HX, rg3HY, rg3HZ), vec3(rg3DX, rg3DY, rg3DZ), vec4(rg3QX, rg3QY, rg3QZ, rg3QW), rg3E, rg3T, rg3S, rg3M, fadd, vrep, occAdd, occRep, profSum);
+    if (GW_REGION_COUNT > 3 && rg4HX > 0.001) GrassWaveRegionAdd(p, vec3(rg4X, rg4Y, rg4Z), vec3(rg4HX, rg4HY, rg4HZ), vec3(rg4DX, rg4DY, rg4DZ), vec4(rg4QX, rg4QY, rg4QZ, rg4QW), rg4E, rg4T, rg4S, rg4M, fadd, vrep, occAdd, occRep, profSum);
 
     /* 替换区被叠加区压住 → takeOver = 0，替换区退化成叠加，两股推力都留着 */
     takeOver = clamp(occRep, 0.0, 1.0) * (1.0 - clamp(occAdd, 0.0, 1.0));
-}
-
-/* 风箱对推力的贡献（所有风箱相加），单位与 GrassWaveForce 相同 */
-vec3 GrassWaveRegionForce(vec3 p) {
-    vec3 fadd;
-    vec3 vrep;
-    float takeOver;
-
-    GrassWaveRegionAccum(p, fadd, vrep, takeOver);
-
-    return fadd;
 }
 
 /* 替换模式：**只换方向、不改力度**。
@@ -329,12 +343,13 @@ vec3 GrassWaveWind(vec3 raw, vec3 pos) {
     vec3 fadd;
     vec3 vrep;
     float takeOver;
+    float profSum;
 
     float len = length(raw);
 
     if (len < 1e-5) return raw;
 
-    GrassWaveRegionAccum(pos - cameraPosition, fadd, vrep, takeOver);
+    GrassWaveRegionAccum(pos - cameraPosition, fadd, vrep, takeOver, profSum);
 
     float vlen = length(vrep);
 
@@ -343,32 +358,59 @@ vec3 GrassWaveWind(vec3 raw, vec3 pos) {
     return mix(raw, (vrep / vlen) * len, takeOver);
 }
 
-/* 把（已经被全局风向处理过的）wave 按"球 + 风箱"的合力重构。
+/* 把（已经被全局风向处理过的）wave 按"球 + 风箱"的贡献重构。
+   ★ 三条原则（v37）：
+   ① 球与箱**各自算、再相加**：以前先 (球 + 箱) 求和再按合力归一化，两者方向相反时
+      会互相抵消成 0；现在互不干扰。
+   ② 球 = 纯加法 + 软膝（与 v33 逐位一致，球的手感不动）；hl 恒取水平量，不会因为
+      "场景里多了一个风箱"就把已有风球的力度改掉。
+   ③ 箱 = 与全局风**同一套**梳理式：沿 dir 的投影原样保留（振荡不丢 → 推力消失不会"啪"地
+      弹回），侧向压到 WIND_CROSS_SCALE，倒伏量 = GW_REGION_LEAN × |dir|（和全局 5.0×0.1 同档，
+      **不走软膝**）。盒内 prof 恒为 1 → 满力，**绝不做内部衰减**；盒外 profSum = 0 → 原样返回。
    worldPos 必须是绝对世界坐标；相机相对转换在这里做（避免远处 float 精度丢失）。
-   合力为 0 → 原样返回（全局风向继续生效），所以 regionCount = 0 时与 v33 完全一致。
    lean 与 test 的 WIND_LEAN_* 同一个量纲（乘过 0.1 之后 = 格）。 */
 vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {
     vec3 p = worldPos - cameraPosition;
-    vec3 f = GrassWaveForce(p) + GrassWaveRegionForce(p);
+    vec3 fSp = GrassWaveForce(p);        // 球：逐顶点（球面梯度就是它的形状）
 
-    /* ★ regionCount = 0 时退回 v33 的**纯水平**推力：hl 只看 f.xz、不加 push.y。
-         这样"有风球、没风箱"的画面与 v33 逐位一致（风球行为不动）。
-         有风箱时才用 3D 力 —— 风箱方向 D 的 y 分量要能把草尖抬起来。 */
-    float hl = (regionCount < 0.5) ? length(f.xz) : length(f);
+    vec3 fRg;
+    vec3 vrep;
+    float takeOver;
+    float profSum;
 
-    if (hl < 1e-5) return wave;
+    GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, gwPlantBaseY), fRg, vrep, takeOver, profSum);
 
-    /* ★ 只加不改：wave 永远是"这个光影包自己算出来的摆动（含全局风向）"，风球 / 风箱只在上面
-       **叠加**一个推力，绝不改方向、绝不替换 —— 否则推力一消失草就"啪"地弹回原样。
-       幅度用有理软膝 cap*mag/(cap+mag)：小值近似线性，一直还在长，只是越来越慢（没有硬平台）。 */
-    float mag = lean * hl;
-    float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
-    vec3 push = (f / hl) * amp;
+    /* ① 球：纯加法 + 软膝（无平台） */
+    vec3 pushSp = vec3(0.0);
+    float hlSp = length(fSp.xz);
 
-    wave.xz += push.xz;
+    if (hlSp > 1e-5) {
+        float mag = lean * hlSp;
+        float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
 
-    /* 压弯下沉：量取自水平推力本身；竖直分量只由风箱给（见上面 regionCount 的说明） */
-    wave.y += ((regionCount < 0.5) ? 0.0 : push.y) - length(push.xz) * GW_DIP;
+        pushSp = (fSp / hlSp) * amp;
+    }
+
+    /* ② 箱：线性幅度（dir = 1 → 0.5 格，与全局同档）+ 梳理式方向 */
+    float cover = clamp(profSum, 0.0, 1.0);
+    float hRg   = length(fRg.xz);
+
+    if (cover > 0.0 && hRg > 1e-5) {
+        vec2 D = fRg.xz / hRg;
+        vec2 P = vec2(-D.y, D.x);
+
+        float along = dot(wave.xz, D);
+        float cross = dot(wave.xz, P);
+        vec2 combed = D * (along + GW_REGION_LEAN * hRg) + P * (cross * WIND_CROSS_SCALE);
+
+        wave.xz = mix(wave.xz, combed, cover);
+    }
+
+    wave.xz += pushSp.xz;
+
+    /* ③ 竖直：箱的 Y 分量照旧抬 / 压草尖（0.5 × dirY × prof）；下沉按实际加进去的水平量 */
+    wave.y += fRg.y * GW_REGION_LEAN;
+    wave.y -= (GW_REGION_LEAN * hRg + length(pushSp.xz)) * GW_DIP;
 
     return wave;
 }
@@ -389,6 +431,23 @@ vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {
     #define WIND_DIR_X 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
     #define WIND_DIR_Y 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
     #define WIND_DIR_Z 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
+>>>
+
+@swap shaders/lib/materials/materialMethods/wavingBlocks.glsl
+<<<
+void DoWave(inout vec3 playerPos, int mat) {
+    vec3 worldPos = playerPos.xyz + cameraPosition.xyz;
+>>>
+<<<
+void DoWave(inout vec3 playerPos, int mat) {
+    vec3 worldPos = playerPos.xyz + cameraPosition.xyz;
+
+    /* 风箱竖直采样用的「植物根部」Y。
+       ★ 必须是 floor(y - 0.5)，不能用 floor(y)：接缝那一层有**两枚重合顶点**
+         （下段顶边 / 上段底边），floor(y) 会让下段算 n+1、上段算 n，差 1 格 → 中间裂开。
+         floor(y - 0.5)：下段顶边与上段底边都得到 n，接缝天然连续。
+       ★ 也不用再区分"上段方块的 mat"——两段算出来本来就是一个值。 */
+    gwPlantBaseY = floor(worldPos.y - 0.5);
 >>>
 
 @swap shaders/lib/materials/materialMethods/wavingBlocks.glsl

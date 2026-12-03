@@ -32,7 +32,7 @@ public final class Patcher {
     public static final String SUFFIX = "_GrassWave";
 
     /** 补丁内容版本：改动注入内容时 +1，.gw 里的 @version 必须与它一致。 */
-    public static final int VERSION = 36;
+    public static final int VERSION = 40;
 
     /** 内置补丁（玩家在设置页里选）。 */
     public static final String[] PATCHES = { "complementary.gw", "iterationrp.gw" };
