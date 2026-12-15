@@ -1,16 +1,15 @@
 package com.grasswave.wave;
 
+import org.joml.Vector4f;
+
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 风箱数据的中转站，结构与 {@link WaveRegistry} 一致：每帧 beginFrame → submit × N → endFrame。
- * - 每帧重建；胶片停渲染超过 STALE_MS 后风向强度在 FADE_MS 内平滑淡出到 0，最后 count() 归零。
- * - IdentityHashMap 以 form/实体实例为键，不会撞车。
- * - 推给 shader 的是相机相对坐标，远离原点时不丢精度。
- * - endFrame 只保留离相机最近的 {@link #MAX_REGIONS} 个，其余槽位清零（HX=HY=HZ=0）。
+ * 风箱数据的中转站：每帧 beginFrame → submit × N → endFrame。
+ * 数据打包成 vec4（rg{i}Pos/Half/Dir/Rot/Ext + regionCount，共 21 个 uniform）。
  */
 public final class RegionRegistry {
     /** 与补丁里的 uniform 数量必须一致（rg1..rg4）。 */
@@ -18,28 +17,35 @@ public final class RegionRegistry {
 
     private static final long STALE_MS = 250L;
     private static final long FADE_MS = 250L;
-    /** shell 无效（<=0 / NaN）时的兜底值，与补丁里的 GW_SHELL 一致。 */
     private static final float DEFAULT_SHELL = 0.30F;
     private static final float DEFAULT_FALLOFF = 1.5F;
+    private static final float DEFAULT_GUST_FREQ = 1.0F;
 
-    private static final float[] X = new float[MAX_REGIONS];
-    private static final float[] Y = new float[MAX_REGIONS];
-    private static final float[] Z = new float[MAX_REGIONS];
-    private static final float[] HX = new float[MAX_REGIONS];
-    private static final float[] HY = new float[MAX_REGIONS];
-    private static final float[] HZ = new float[MAX_REGIONS];
     private static final float[] DX = new float[MAX_REGIONS];
     private static final float[] DY = new float[MAX_REGIONS];
     private static final float[] DZ = new float[MAX_REGIONS];
     private static final float[] E = new float[MAX_REGIONS];
-    private static final float[] T = new float[MAX_REGIONS];
-    private static final float[] S = new float[MAX_REGIONS];
-    private static final float[] M = new float[MAX_REGIONS];
-    /* 旋转四元数（世界 ← 箱子局部）：form / actor 转了，箱子就跟着转 */
-    private static final float[] QX = new float[MAX_REGIONS];
-    private static final float[] QY = new float[MAX_REGIONS];
-    private static final float[] QZ = new float[MAX_REGIONS];
-    private static final float[] QW = new float[MAX_REGIONS];
+
+    /** rg{i}Pos  = (X, Y, Z, M)，相机相对中心 + flags。 */
+    private static final Vector4f[] VEC_POS = new Vector4f[MAX_REGIONS];
+    /** rg{i}Half = (HX, HY, HZ, S)，半长 + 扩散。 */
+    private static final Vector4f[] VEC_HALF = new Vector4f[MAX_REGIONS];
+    /** rg{i}Dir  = (DX * fade, DY * fade, DZ * fade, E)，风向量 + 锐度。 */
+    private static final Vector4f[] VEC_DIR = new Vector4f[MAX_REGIONS];
+    /** rg{i}Rot  = (QX, QY, QZ, QW)，旋转四元数（局部 → 世界）。 */
+    private static final Vector4f[] VEC_ROT = new Vector4f[MAX_REGIONS];
+    /** rg{i}Ext  = (T, gust, gustFreq, 0)，软边 + 行进阵风幅度与频率。 */
+    private static final Vector4f[] VEC_EXT = new Vector4f[MAX_REGIONS];
+
+    static {
+        for (int i = 0; i < MAX_REGIONS; i++) {
+            VEC_POS[i] = new Vector4f();
+            VEC_HALF[i] = new Vector4f();
+            VEC_DIR[i] = new Vector4f(0.0F, 0.0F, 0.0F, DEFAULT_FALLOFF);
+            VEC_ROT[i] = new Vector4f(0.0F, 0.0F, 0.0F, 1.0F);
+            VEC_EXT[i] = new Vector4f(DEFAULT_SHELL, 0.0F, DEFAULT_GUST_FREQ, 0.0F);
+        }
+    }
 
     private static final Map<Object, Entry> PENDING = new IdentityHashMap<>();
     private static final List<Entry> BUFFER = new ArrayList<>(MAX_REGIONS);
@@ -64,7 +70,8 @@ public final class RegionRegistry {
                               float hx, float hy, float hz,
                               float dx, float dy, float dz,
                               float qx, float qy, float qz, float qw,
-                              float falloff, float shell, float spread, float flags) {
+                              float falloff, float shell, float spread, float flags,
+                              float gust, float gustFreq) {
         if (key == null) {
             return;
         }
@@ -89,13 +96,15 @@ public final class RegionRegistry {
         e.qy = qy;
         e.qz = qz;
         e.qw = qw;
-        e.falloff = sanitize(falloff, DEFAULT_FALLOFF);
+        e.falloff = sanitizePositive(falloff, DEFAULT_FALLOFF);
         e.shell = (shell > 0.001F && shell <= 1.0F) ? shell : DEFAULT_SHELL;
         e.spread = Float.isNaN(spread) ? 0.0F : spread;
         e.flags = flags;
+        e.gust = (gust > 0.0F && !Float.isNaN(gust)) ? gust : 0.0F;
+        e.gustFreq = sanitizePositive(gustFreq, DEFAULT_GUST_FREQ);
     }
 
-    /** 排序、截断到 {@link #MAX_REGIONS}、发布成相机相对的 float。 */
+    /** 排序、截断到 {@link #MAX_REGIONS}、发布成打包的 vec4 uniform 数据。 */
     public static void endFrame() {
         BUFFER.clear();
         BUFFER.addAll(PENDING.values());
@@ -107,41 +116,23 @@ public final class RegionRegistry {
             if (i < n) {
                 Entry e = BUFFER.get(i);
 
-                X[i] = (float) (e.x - camX);
-                Y[i] = (float) (e.y - camY);
-                Z[i] = (float) (e.z - camZ);
-                HX[i] = e.hx;
-                HY[i] = e.hy;
-                HZ[i] = e.hz;
+                VEC_POS[i].set((float) (e.x - camX), (float) (e.y - camY), (float) (e.z - camZ), e.flags);
+                VEC_HALF[i].set(e.hx, e.hy, e.hz, e.spread);
                 DX[i] = e.dx;
                 DY[i] = e.dy;
                 DZ[i] = e.dz;
                 E[i] = e.falloff;
-                T[i] = e.shell;
-                S[i] = e.spread;
-                QX[i] = e.qx;
-                QY[i] = e.qy;
-                QZ[i] = e.qz;
-                QW[i] = e.qw;
-                M[i] = e.flags;
+                VEC_ROT[i].set(e.qx, e.qy, e.qz, e.qw);
+                VEC_EXT[i].set(e.shell, e.gust, e.gustFreq, 0.0F);
             } else {
-                X[i] = 0.0F;
-                Y[i] = 0.0F;
-                Z[i] = 0.0F;
-                HX[i] = 0.0F;
-                HY[i] = 0.0F;
-                HZ[i] = 0.0F;
+                VEC_POS[i].set(0.0F, 0.0F, 0.0F, 0.0F);
+                VEC_HALF[i].set(0.0F, 0.0F, 0.0F, 0.0F);
                 DX[i] = 0.0F;
                 DY[i] = 0.0F;
                 DZ[i] = 0.0F;
                 E[i] = DEFAULT_FALLOFF;
-                T[i] = DEFAULT_SHELL;
-                S[i] = 0.0F;
-                QX[i] = 0.0F;
-                QY[i] = 0.0F;
-                QZ[i] = 0.0F;
-                QW[i] = 1.0F;
-                M[i] = 0.0F;
+                VEC_ROT[i].set(0.0F, 0.0F, 0.0F, 1.0F);
+                VEC_EXT[i].set(DEFAULT_SHELL, 0.0F, DEFAULT_GUST_FREQ, 0.0F);
             }
         }
 
@@ -155,7 +146,6 @@ public final class RegionRegistry {
         stamp = 0L;
     }
 
-    /** 1 = 数据新鲜；胶片停渲染后在 FADE_MS 内滑到 0。 */
     private static float fade() {
         if (active <= 0) {
             return 0.0F;
@@ -176,39 +166,35 @@ public final class RegionRegistry {
         return fade() <= 0.0F ? 0.0F : active;
     }
 
-    public static float getX(int i) { return X[i]; }
-    public static float getY(int i) { return Y[i]; }
-    public static float getZ(int i) { return Z[i]; }
-    public static float getHX(int i) { return HX[i]; }
-    public static float getHY(int i) { return HY[i]; }
-    public static float getHZ(int i) { return HZ[i]; }
-    /** 风向量带淡出：与 WaveRegistry.getS 一致，停播后平滑滑到 0，不再硬切。 */
-    public static float getDX(int i) { return DX[i] * fade(); }
-    public static float getDY(int i) { return DY[i] * fade(); }
-    public static float getDZ(int i) { return DZ[i] * fade(); }
-    public static float getE(int i) { return E[i]; }
-    public static float getT(int i) { return T[i]; }
-    public static float getS(int i) { return S[i]; }
-    public static float getQX(int i) { return QX[i]; }
-    public static float getQY(int i) { return QY[i]; }
-    public static float getQZ(int i) { return QZ[i]; }
-    public static float getQW(int i) { return QW[i]; }
-    public static float getM(int i) { return M[i]; }
+    public static Vector4f getPos(int i) { return VEC_POS[i]; }
+    public static Vector4f getHalf(int i) { return VEC_HALF[i]; }
+    /** 风向量带淡出：与 WaveRegistry.getB 一致，停播后平滑滑到 0。 */
+    public static Vector4f getDir(int i) {
+        float f = fade();
 
-    private static float sanitize(float value, float fallback) {
+        return VEC_DIR[i].set(DX[i] * f, DY[i] * f, DZ[i] * f, E[i]);
+    }
+    public static Vector4f getRot(int i) { return VEC_ROT[i]; }
+    public static Vector4f getExt(int i) { return VEC_EXT[i]; }
+
+    private static float sanitizePositive(float value, float fallback) {
         return (value > 0.0F && !Float.isNaN(value)) ? value : fallback;
     }
 
     private static final class Entry {
         double x, y, z;
-        float hx, hy, hz, dx, dy, dz, qx, qy, qz, qw, falloff, shell, spread, flags;
+        float hx, hy, hz;
+        float dx, dy, dz;
+        float qx, qy, qz, qw;
+        float falloff, shell, spread, flags;
+        float gust, gustFreq;
 
         double dist2() {
-            double dx = x - camX;
-            double dy = y - camY;
-            double dz = z - camZ;
+            double ex = x - camX;
+            double ey = y - camY;
+            double ez = z - camZ;
 
-            return dx * dx + dy * dy + dz * dz;
+            return ex * ex + ey * ey + ez * ez;
         }
     }
 }

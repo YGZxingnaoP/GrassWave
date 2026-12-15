@@ -11,7 +11,7 @@ import mchorse.bbs_mod.ui.utils.values.UIValues;
 
 /**
  * 风箱参数面板。尺寸由 form 的「变换 → 缩放」控制（半长 = 3 格 × scale）。
- * 风向采用极坐标（水平角 / 倾角 / 强度）+ 随箱旋转开关，转向时不再经过 0 点产生停顿。
+ * 风向采用极坐标（水平角 / 倾角 / 强度）+ 随箱旋转开关，支持阻尼行进阵风（幅度 / 频率）。
  */
 public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
     public UITrackpad windYaw;
@@ -20,6 +20,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
     public UITrackpad shell;
     public UITrackpad falloff;
     public UITrackpad spread;
+    public UITrackpad gust;
+    public UITrackpad gustFreq;
 
     public UIWindRegionFormPanel(UIForm<WindRegionForm> editor) {
         super(editor);
@@ -30,6 +32,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
         this.shell = UIValues.trackpad(() -> this.form.shell).limit(0.02, 1.0);
         this.falloff = UIValues.trackpad(() -> this.form.falloff).limit(0.1, 8.0);
         this.spread = UIValues.trackpad(() -> this.form.spread).limit(-8.0, 8.0);
+        this.gust = UIValues.trackpad(() -> this.form.gust).limit(0.0, 2.0);
+        this.gustFreq = UIValues.trackpad(() -> this.form.gustFreq).limit(0.1, 5.0);
 
         this.options.add(
             UI.labelRow(IKey.constant("形状"), UIValues.toggle(IKey.constant("方状"), () -> this.form.box)),
@@ -42,6 +46,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
             UI.labelRow(IKey.constant("软边"), this.shell),
             UI.labelRow(IKey.constant("锐度"), this.falloff),
             UI.labelRow(IKey.constant("扩散"), this.spread),
+            UI.labelRow(IKey.constant("阵风幅度"), this.gust),
+            UI.labelRow(IKey.constant("阵风频率"), this.gustFreq),
             UI.row(
                 this.presetButton("+X", -90.0F, 0.0F),
                 this.presetButton("-X", 90.0F, 0.0F),

@@ -8,7 +8,7 @@ import mchorse.bbs_mod.ui.framework.elements.input.UITrackpad;
 import mchorse.bbs_mod.ui.utils.UI;
 import mchorse.bbs_mod.ui.utils.values.UIValues;
 
-/** 风球参数面板：半径 / 强度 / 壳体锐度 / 壳层厚度（四个都直接绑 form 里的值）。 */
+/** 风球参数面板：半径 / 强度 / 壳体锐度 / 壳层厚度。 */
 public class UIWindSphereFormPanel extends UIFormPanel<WindSphereForm> {
     public UITrackpad radius;
     public UITrackpad strength;

@@ -92,7 +92,6 @@ public final class FilmWindCollector {
     }
 
     private static void submitSphere(IEntity entity, WindSphereForm sphere, FormWorldCache.Entry pose) {
-        /* 球体各向同性，半径乘三轴缩放均值，与参考线大小严格同步 */
         float radius = sphere.radius.get() * ((pose.sx + pose.sy + pose.sz) / 3.0F);
         float speed = frontSpeed(entity, pose.x, pose.y, pose.z, radius);
 
@@ -116,10 +115,10 @@ public final class FilmWindCollector {
                               base * pose.sx, base * pose.sy, base * pose.sz,
                               dir.x, dir.y, dir.z,
                               rot.x, rot.y, rot.z, rot.w,
-                              region.falloff.get(), region.shell.get(), region.spread.get(), flags);
+                              region.falloff.get(), region.shell.get(), region.spread.get(), flags,
+                              region.gust.get(), region.gustFreq.get());
     }
 
-    /** actor 对应的 replay 是否启用（被禁用的 actor 不该继续吹风）。 */
     private static boolean isActive(BaseFilmController controller, String replayId) {
         Replay replay = controller.film.replays.getById(replayId);
 

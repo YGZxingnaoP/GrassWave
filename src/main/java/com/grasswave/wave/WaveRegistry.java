@@ -1,49 +1,40 @@
 package com.grasswave.wave;
 
+import org.joml.Vector4f;
+
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 风球数据的中转站。
- *
- * 每帧由 {@code FilmWindCollector} 重建一次：
- * <pre>
- *   beginFrame(相机) → submit(球…) × N → endFrame(上限)
- * </pre>
- * Iris 的 uniform supplier 从这里读数组。
- *
- * 设计要点：
- * - **每帧重建**，不做"多久没提交就过期"的猜测：只要胶片在渲染，数据就是新的；
- *   胶片停了（RENDER_AFTER 不再触发）超过 {@link #STALE_MS} 就自动归零。
- * - 以 form/实体实例本身为键（IdentityHashMap），不会像 identityHashCode 那样撞车。
- * - 传给 shader 的是**相机相对坐标**，避免远离原点时 float 精度把球糊掉。
- * - 重叠时各球力矢量相加（在 shader 里做），这里只负责"取最近的 N 个"。
+ * 风球数据的中转站：每帧 beginFrame → submit × N → endFrame。
+ * 数据打包成 vec4（wave{i}A/B + waveCount，共 17 个 uniform）供 Iris 每帧读取。
  */
 public final class WaveRegistry {
     /** 与补丁里的 uniform 数量必须一致（wave1..wave8）。 */
     public static final int MAX = 8;
 
-    /** 超过这么久没被重建就视为"胶片停了"，开始淡出。 */
     private static final long STALE_MS = 250L;
-
-    /** 淡出时长：胶片停渲染（开菜单 / 暂停 / 切场景）时风球平滑收掉，而不是"啪"一下没风。 */
     private static final long FADE_MS = 250L;
+    private static final float DEFAULT_SHELL = 0.30F;
 
-    private static final float[] X = new float[MAX];
-    private static final float[] Y = new float[MAX];
-    private static final float[] Z = new float[MAX];
-    private static final float[] R = new float[MAX];
     private static final float[] S = new float[MAX];
     private static final float[] E = new float[MAX];
     private static final float[] T = new float[MAX];
-    /** 波前速度（格/秒，标量）= |球心速度| + |半径变化率|。
-     *  用它把"回落时间 τ"折算成"内侧回落带宽度"，全程连续，不会像逐 tick 速度那样跳。 */
     private static final float[] SPD = new float[MAX];
 
-    /** shell 无效（<=0 / NaN）时的兜底值，与补丁里的 GW_SHELL 一致。 */
-    private static final float DEFAULT_SHELL = 0.30F;
+    /** wave{i}A = (X, Y, Z, R)，相机相对坐标 + 半径。 */
+    private static final Vector4f[] VEC_A = new Vector4f[MAX];
+    /** wave{i}B = (S * fade, E, T, Spd * fade)。 */
+    private static final Vector4f[] VEC_B = new Vector4f[MAX];
+
+    static {
+        for (int i = 0; i < MAX; i++) {
+            VEC_A[i] = new Vector4f();
+            VEC_B[i] = new Vector4f(0.0F, 1.0F, DEFAULT_SHELL, 0.0F);
+        }
+    }
 
     private static final Map<Object, Entry> PENDING = new IdentityHashMap<>();
     private static final List<Entry> BUFFER = new ArrayList<>(MAX);
@@ -64,8 +55,8 @@ public final class WaveRegistry {
         PENDING.clear();
     }
 
-    public static void submit(Object key, double x, double y, double z, float radius, float strength, float falloff, float shell,
-                              float frontSpeed) {
+    public static void submit(Object key, double x, double y, double z, float radius, float strength, float falloff,
+                              float shell, float frontSpeed) {
         if (key == null) {
             return;
         }
@@ -87,7 +78,7 @@ public final class WaveRegistry {
         e.speed = (frontSpeed > 0.0F && !Float.isNaN(frontSpeed)) ? frontSpeed : 0.0F;
     }
 
-    /** 排序、截断到 {@code max} 个、发布成相机相对的 float。 */
+    /** 排序、截断到 {@code max} 个、发布成打包的 vec4 uniform 数据。 */
     public static void endFrame(int max) {
         BUFFER.clear();
         BUFFER.addAll(PENDING.values());
@@ -99,19 +90,13 @@ public final class WaveRegistry {
             if (i < n) {
                 Entry e = BUFFER.get(i);
 
-                X[i] = (float) (e.x - camX);
-                Y[i] = (float) (e.y - camY);
-                Z[i] = (float) (e.z - camZ);
-                R[i] = e.radius;
+                VEC_A[i].set((float) (e.x - camX), (float) (e.y - camY), (float) (e.z - camZ), e.radius);
                 S[i] = e.strength;
                 E[i] = e.falloff;
                 T[i] = e.shell;
                 SPD[i] = e.speed;
             } else {
-                X[i] = 0.0F;
-                Y[i] = 0.0F;
-                Z[i] = 0.0F;
-                R[i] = 0.0F;
+                VEC_A[i].set(0.0F, 0.0F, 0.0F, 0.0F);
                 S[i] = 0.0F;
                 E[i] = 1.0F;
                 T[i] = DEFAULT_SHELL;
@@ -129,7 +114,6 @@ public final class WaveRegistry {
         stamp = 0L;
     }
 
-    /** 1 = 数据新鲜；胶片停渲染后在 FADE_MS 内滑到 0。 */
     private static float fade() {
         if (active <= 0) {
             return 0.0F;
@@ -150,21 +134,16 @@ public final class WaveRegistry {
         return fade() <= 0.0F ? 0.0F : active;
     }
 
-    public static float getX(int i) { return X[i]; }
-    public static float getY(int i) { return Y[i]; }
-    public static float getZ(int i) { return Z[i]; }
-    public static float getR(int i) { return R[i]; }
+    public static Vector4f getA(int i) {
+        return VEC_A[i];
+    }
 
-    /** 强度带淡出：球数不变、强度滑到 0，shader 侧的 smoothstep 权重也跟着滑，视觉上没有跳变。 */
-    public static float getS(int i) { return S[i] * fade(); }
+    /** 强度与波前速度带淡出，停播后平滑收风。 */
+    public static Vector4f getB(int i) {
+        float f = fade();
 
-    public static float getE(int i) { return E[i]; }
-
-    /** 壳层厚度（相对半径）。 */
-    public static float getT(int i) { return T[i]; }
-
-    /** 波前速度（格/秒，标量）。 */
-    public static float getSPD(int i) { return SPD[i] * fade(); }
+        return VEC_B[i].set(S[i] * f, E[i], T[i], SPD[i] * f);
+    }
 
     private static final class Entry {
         double x, y, z;

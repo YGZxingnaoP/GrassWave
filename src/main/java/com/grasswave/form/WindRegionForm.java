@@ -10,7 +10,7 @@ import org.joml.Vector3f;
 /**
  * 风箱：框一块方盒 / 椭球，箱内按极坐标 (windYaw, windPitch, windStrength) 吹风（上限 4 个）。
  * 位置 / 旋转 / 缩放交给 form.transform（实际半长 = BASE_HALF × scale）。
- * 字段名避开 BBS 实体原生轨道 yaw / pitch，避免时间轴轨道冲突。
+ * 支持沿风向阻尼行进阵风波浪 (gust 幅度 / gustFreq 频率)，gust 默认 0 = 关闭。
  */
 public class WindRegionForm extends Form {
     public static final Link BOX_TEXTURE = new Link("grasswave", "textures/icons/wind_region_box.png");
@@ -37,6 +37,10 @@ public class WindRegionForm extends Form {
     public final ValueFloat shell = new ValueFloat("shell", 0.30F, 0.02F, 1.0F);
     public final ValueFloat falloff = new ValueFloat("falloff", 1.5F, 0.1F, 8.0F);
     public final ValueFloat spread = new ValueFloat("spread", 0.0F, -8.0F, 8.0F);
+    /** 沿风向阻尼阵风幅度（0 = 关闭，无效果）。 */
+    public final ValueFloat gust = new ValueFloat("gust", 0.0F, 0.0F, 2.0F);
+    /** 阵风波浪频率（1.0 = 舒缓自然草浪，越大越快越密）。 */
+    public final ValueFloat gustFreq = new ValueFloat("gustFreq", 1.0F, 0.1F, 5.0F);
 
     public WindRegionForm() {
         super();
@@ -51,6 +55,8 @@ public class WindRegionForm extends Form {
         this.add(this.shell);
         this.add(this.falloff);
         this.add(this.spread);
+        this.add(this.gust);
+        this.add(this.gustFreq);
     }
 
     /** 按当前极坐标参数还原三维风向量（localDir=true 时为局部空间，否则为世界空间）。 */

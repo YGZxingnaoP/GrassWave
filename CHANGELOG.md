@@ -4,6 +4,25 @@ All notable changes to **GrassWave（风吹草动 / WindStir）** are documented
 
 ---
 
+## [1.1.2] - 2026-12-15
+
+> **⚠️ 升级提示**：补丁版本升级至 **`v43`**（uniform 改用 `vec4` 打包并新增二阶阻尼行进阵风波浪），请在游戏内 BBS 设置 → `风球 / 风箱（GrassWave）` → 点击 **「一键补丁」** 重新生成 `*_GrassWave` 光影副本并重载光影。阵风幅度默认均为 **`0.0`（关闭）**，完全向下兼容 `v1.1.1` 工程与关键帧。
+
+### Added（新增）
+- **二阶欠阻尼弹簧行进阵风波浪（草浪 / 麦浪）**：
+  - **极简 2 参数设计（幅度 + 频率）**：
+    - **全局风**新增 2 条可打关键帧光影曲线：`WIND_GUST`（幅度，默认 `0.0` = 关闭，范围 `0 ~ 2`）、`WIND_GUST_FREQ`（频率，默认 `1.0`，范围 `0.1 ~ 5.0`）。
+    - **风箱（`WindRegionForm`）**新增 `gust`（幅度，默认 `0.0` = 关闭，范围 `0 ~ 2`）、`gustFreq`（频率，默认 `1.0`，范围 `0.1 ~ 5.0`），锚定风箱相对坐标沿箱内风向推进波浪（风箱保持线性推力不限幅）。
+  - **真实阻尼震荡物理**：采用二阶欠阻尼弹簧阻尼系统（$\omega_n=2.4, \zeta=0.22$）对平滑阵风脉冲的 4 阶稳态谐波响应，主波平滑推倒后带惯性回弹越过基线、经阻尼震荡衰减归位，全程 $C^\infty$ 连续无硬截断，彻底消除高频抖动与归零硬切感。
+
+### Performance & Numerical Stability（性能与数值优化）
+- **`vec4` Uniform 打包**：使用 Iris `Float4VectorCachedUniform` 将风球与风箱数据从 134 个标量压缩至 **38 个** uniform（17 风球 + 21 风箱），显著降低每帧 CPU 上传与槽位占用。
+- **IterationRP 每顶点缓存全局风（`GrassWavePrepareWind`）**：草与树叶分支每顶点只计算一次三角函数、SLERP 与阵风，减少 2/3 重复计算。
+- **Complementary 风箱采样下沉**：将 `GrassWavePrepareRegion` 从 `DoWave()` 入口下沉至 `DoWave_Foliage` / `DoWave_Leaves`，水面与岩浆顶点零开销跳过。
+- **数值鲁棒性**：替换模式 SLERP 改用 `atan(crossZ, d)` 消除 `acos` 边界抖动；多替换风箱重叠按 `occRep > 1.0` 归一化；`FilmWindCollector` 出屏兜底改用相机相对原点保持大坐标精度。
+
+---
+
 ## [1.1.1] - 2026-12-15
 
 > **⚠️ 升级必读（破坏性变更 & 重打补丁）**

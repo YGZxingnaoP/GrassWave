@@ -22,10 +22,12 @@ PATCH_DIR = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave"
 PACKS = os.environ.get("GRASSWAVE_PACKS") or r"D:\HMCL\.minecraft\versions\BBS_studio\shaderpacks"
 
 OURS = [
+    "GrassWaveGust",
     "GrassWaveOne", "GrassWaveForce", "GrassWaveApply", "GrassWavePush",
     "GrassWaveRegionSamplePos", "GrassWaveRegionAdd", "GrassWaveRegionAccum",
-    "GrassWavePrepareRegion", "GrassWaveWind", "GrassWaveRegionLean",
-    "GrassWaveRegionLift", "GrassWaveComb",
+    "GrassWavePrepareRegion", "GrassWaveWind",
+    "GrassWaveRegionLean", "GrassWaveRegionLift", "GrassWaveComb",
+    "GrassWavePrepareWind",
     "GetWindRaw", "GetWindRawAt", "GetWindVector", "GetWindVectorAt", "WindVectorOf",
     "ApplyWindToWave", "FoldOffsetToWind", "GetWindLean", "GetWindSwayDir", "GetWindLift",
 ]
@@ -202,14 +204,14 @@ def main():
             shutil.rmtree(tmp, ignore_errors=True)
 
     print()
-
     if fails:
         for f in fails:
-            print("FAIL ", f)
+            print("FAIL:", f)
         return 1
 
     print("全部通过：定义顺序 / 括号 / saturate")
     return 0
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

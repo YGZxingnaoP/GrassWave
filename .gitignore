@@ -88,3 +88,7 @@ _*.js
 _*.glsl
 irp_*.glsl
 tmp_*
+
+# ── 美术原稿 / 原始截图 / 归档图片（不进仓库；文档展示图放 docs/images/）
+docs/art/
+

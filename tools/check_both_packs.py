@@ -17,7 +17,7 @@ FABRIC_JSON = os.path.join(ROOT, "src", "main", "resources", "fabric.mod.json")
 MOD_ICON = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave", "icon.png")
 
 _MODS = (os.environ.get("GRASSWAVE_MODS") or "").strip().strip('"').strip("'")
-JAR_NAME = "grasswave-1.1.1.jar"
+JAR_NAME = "grasswave-1.1.2.jar"
 JAR = (os.path.join(_MODS, JAR_NAME) if _MODS and os.path.isdir(_MODS)
        else os.path.join(ROOT, "build", "libs", JAR_NAME))
 
@@ -33,14 +33,14 @@ JAVA = {
     "FormWorldCache": os.path.join(JAVA_SRC, "client", "wave", "FormWorldCache.java"),
     "Patcher": os.path.join(JAVA_SRC, "client", "patch", "Patcher.java"),
     "PatcherUI": os.path.join(JAVA_SRC, "client", "ui", "UIPatcherSection.java"),
-    "Form": os.path.join(JAVA_SRC, "form", "WindRegionForm.java"),
+    "RegionForm": os.path.join(JAVA_SRC, "form", "WindRegionForm.java"),
+    "SphereForm": os.path.join(JAVA_SRC, "form", "WindSphereForm.java"),
     "GuideRenderer": os.path.join(JAVA_SRC, "client", "render", "WindRegionGuideRenderer.java"),
-    "FormRenderer": os.path.join(JAVA_SRC, "client", "render", "WindRegionFormRenderer.java"),
     "Client": os.path.join(JAVA_SRC, "GrassWaveClient.java"),
 }
 
-REGION_FIELDS = ["X", "Y", "Z", "HX", "HY", "HZ", "DX", "DY", "DZ", "E", "T", "S", "QX", "QY", "QZ", "QW", "M"]
-REGION_UNIFORMS = ["rg%d%s" % (i, f) for i in range(1, 5) for f in REGION_FIELDS] + ["regionCount"]
+PACKED_SPHERE_UNIFORMS = [f"wave{i}{s}" for i in range(1, 9) for s in ("A", "B")]
+PACKED_REGION_UNIFORMS = [f"rg{i}{s}" for i in range(1, 5) for s in ("Pos", "Half", "Dir", "Rot", "Ext")]
 
 checks = []
 
@@ -77,7 +77,7 @@ gw_versions = set(re.findall(r"@version (\d+)", read(GW["Complementary"]) + read
 add("补丁版本 = .gw 的 @version（%s）" % version, gw_versions == {version},
     "实际 .gw %s" % ("/".join(sorted(gw_versions)) or "无"))
 mod_ver = re.search(r"mod_version=([\d.]+)", read(GRADLE_PROPS)).group(1)
-add("模组版本是 1.1.1", mod_ver == "1.1.1", "实际 %s" % mod_ver)
+add("模组版本是 1.1.2", mod_ver == "1.1.2", "实际 %s" % mod_ver)
 add("fabric.mod.json 已声明 icon 且文件存在",
     '"icon": "assets/grasswave/icon.png"' in read(FABRIC_JSON) and os.path.isfile(MOD_ICON))
 
@@ -85,51 +85,42 @@ for label, path in GW.items():
     t = read(path)
 
     add("%s @version %s" % (label, version), ("@version %s" % version) in t)
-    add(label + " 全局风改用极坐标 (YAW/PITCH/STRENGTH)",
-        "#define WIND_YAW 0.0" in t and "#define WIND_PITCH 0.0" in t and "#define WIND_STRENGTH 0.0 //[-10.0" in t)
+    add(label + " 全局风精简为 5 参数 (YAW/PITCH/STRENGTH/GUST/GUST_FREQ)",
+        all(f"#define {k} " in t for k in (
+            "WIND_YAW", "WIND_PITCH", "WIND_STRENGTH", "WIND_GUST", "WIND_GUST_FREQ"
+        )))
+    add(label + " 已彻底移除 WIND_BEND_DIP / WIND_GUST_LEN / WIND_GUST_SPEED",
+        all(k not in t for k in ("WIND_BEND_DIP", "WIND_GUST_LEN", "WIND_GUST_SPEED", "BendDip", "waveDip", "rgDip")))
+    add(label + " 全局阵风默认 0.0 无效果",
+        "#define WIND_GUST 0.0" in t and "if (gustAmp <= 1e-5) return 1.0;" in t)
     add(label + " WIND_STRENGTH 支持正负双向",
         "if (abs(WIND_STRENGTH) < 1e-5) return vec3(0.0);" in t)
     add(label + " 已删除旧 WIND_DIR_X/Y/Z",
         "WIND_DIR_X" not in t and "WIND_DIR_Y" not in t and "WIND_DIR_Z" not in t)
-    add(label + " 幅度用软膝、无硬平台", "float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));" in t)
-    add(label + " GrassWaveOne 新签名(带 spd)",
-        "vec3 GrassWaveOne(vec3 p, vec3 c, float r, float s, float e, float t, float spd)" in t)
-    add(label + " 剖面是指数×紧凑窗", "float band = exp(-3.0 * u) * max(0.0, 1.0 - u * u);" in t)
-    add(label + " 风球 uniform 65 个 (8x8+1)", len(re.findall(r"uniform float wave", t)) == 65)
-
-    missing = [n for n in REGION_UNIFORMS if ("uniform float %s;" % n) not in t]
-    add(label + " 风箱 uniform 69 个全在", not missing, "" if not missing else "缺 %s" % ", ".join(missing[:4]))
+    add(label + " 打包 vec4 风球 uniform 齐全 (16 vec4 + count)",
+        all(f"uniform vec4 {u};" in t for u in PACKED_SPHERE_UNIFORMS) and "uniform float waveCount;" in t)
+    add(label + " 打包 vec4 风箱 uniform 齐全 (20 vec4 + count)",
+        all(f"uniform vec4 {u};" in t for u in PACKED_REGION_UNIFORMS) and "uniform float regionCount;" in t)
+    add(label + " 二阶欠阻尼弹簧阵风波 (GrassWaveGust)",
+        "float GrassWaveGust(vec2 posXZ, vec2 dirXZ, float gustAmp, float gustFreq, float time)" in t
+        and "0.4250 * cos(2.0 * ph - 3.1380)" in t)
+    add(label + " 风箱保持线性叠加（无软限幅）",
+        "fadd += dvEff * prof;" in t)
+    add(label + " 替换模式使用 atan SLERP 且多箱重叠归一化",
+        "atan(crossZ, d)" in t and "if (occRep > 1.0)" in t)
     add(label + " 未旋转风箱跳过四元数叉乘", "if (rot.w < 0.99999)" in t)
-    add(label + " 负 spread 盒外归零 (无反弹沟槽)",
-        "if (fill > 0.5 && k < 0.0)" in t and ": 0.0;" in t)
-    add(label + " occ 区分壳模式与填充模式",
-        "float occ = (fill > 0.5) ? ((1.0 - smoothstep(0.0, W, ddRaw)) * maskIn) : prof;" in t)
-    add(label + " 单顶点风箱缓存 GrassWavePrepareRegion",
-        "void GrassWavePrepareRegion(vec3 worldPos, float baseY)" in t)
-    add(label + " 替换模式水平 SLERP 防反向归零",
-        "float ang = acos(d);" in t and "float t = gwRgTakeOver * min(vlen, 1.0);" in t)
+    add(label + " 负 spread 盒外归零", "if (fill > 0.5 && k < 0.0)" in t and ": 0.0;" in t)
 
     if label == "Complementary":
         body = func_body(t, "GrassWaveApply")
         code = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
         add(label + " GrassWaveApply 无风源早退",
             "if (waveCount < 0.5 && regionCount < 0.5) return wave;" in code)
-        add(label + " 箱水平倒伏移出 mix（一次线性 prof）",
-            "wave.xz += gwRgFadd.xz * GW_REGION_LEAN + pushSp.xz;" in code)
-        add(label + " 梳理 cover 乘 min(hRg, 1.0) 防零点跳变",
-            "float cover = clamp(gwRgProfSum, 0.0, 1.0) * min(hRg, 1.0);" in code)
-        add(label + " DoWave 开头调用 GrassWavePrepareRegion",
-            "GrassWavePrepareRegion(worldPos, floor(worldPos.y - 0.5));" in t)
+        add(label + " 风箱采样下沉至草/叶分支（跳过水/岩浆）",
+            "void DoWave(inout vec3 playerPos, int mat)" not in t and t.count("GrassWavePrepareRegion(gwPos") == 2)
     else:
-        add(label + " 树叶 GetWindSwayDir 保留水平模长",
-            "float horizScale = length(fallbackDir.xz);" in t)
-        add(label + " 树叶接入风球/风箱推力",
-            "GrassWavePrepareRegion(gwLeafPos, floor(gwLeafPos.y - 0.5));" in t and
-            "GrassWavePush(gwLeafPos, gwLeafWeight)" in t)
-        add(label + " 草分支只采样一次风箱",
-            "GrassWavePrepareRegion(gwSamplePos, plantBaseY);" in t)
-        add(label + " 梳理 cover 乘 min(h, 1.0) 防零点跳变",
-            "float cover = clamp(gwRgProfSum, 0.0, 1.0) * min(h, 1.0);" in t)
+        add(label + " 每顶点缓存全局风 (GrassWavePrepareWind)",
+            "void GrassWavePrepareWind(vec3 worldPos)" in t and t.count("GrassWavePrepareWind(") == 3)
 
 for label, path in JAVA.items():
     t = read(path)
@@ -138,17 +129,28 @@ for label, path in JAVA.items():
         add("Java FormWorldCache 不原地 conjugate", ".conjugate()" not in t and "transformInverse(" in t)
         add("Java FormWorldCache 负缩放 det<0 修正", ".cross(cy).dot(cz) < 0.0F" in t)
         add("Java FormWorldCache 无多余 WorldRenderEvents 捕获", "captureView" not in t)
+    elif label == "WaveRegistry":
+        add("Java WaveRegistry vec4 打包 + fade() 且无 bendDip",
+            "getA(int i)" in t and "getB(int i)" in t and "S[i] * f" in t and "bendDip" not in t)
     elif label == "RegionRegistry":
-        add("Java RegionRegistry 淡出乘 fade()", "return DX[i] * fade();" in t and "return DY[i] * fade();" in t and "return DZ[i] * fade();" in t)
-        add("Java RegionRegistry 补全 clear()", "public static void clear()" in t)
+        add("Java RegionRegistry vec4 打包 + fade() + clear() 且无 bendDip",
+            "getPos(int i)" in t and "getExt(int i)" in t and "DX[i] * f" in t
+            and "public static void clear()" in t and "bendDip" not in t and "gustLen" not in t)
+    elif label == "Mixin":
+        add("Java CustomUniformsBuilderMixin 38 个 vec4 打包 uniform",
+            "Float4VectorCachedUniform" in t and "38 uniforms" in t and "Dip" not in t)
     elif label == "Collector":
         add("Java Collector PROBES 用 WeakHashMap", "new WeakHashMap<>()" in t)
-        add("Java Collector 出屏兜底 FilmMatrices", "FilmMatrices.getMatrixForRenderWithRotation" in t)
-        add("Java Collector 支持 localDir 旋转", "region.localDir.get()" in t)
-    elif label == "Form":
-        for field in ("box", "windYaw", "windPitch", "windStrength", "localDir", "fill", "replace", "shell", "falloff", "spread"):
+        add("Java Collector 出屏兜底传相机坐标", "computeFallbackPose(entity, form, delta, camX, camY, camZ)" in t)
+        add("Java Collector 传递 gust/gustFreq 且无 bendDip",
+            "region.gust.get()" in t and "region.gustFreq.get()" in t and "bendDip" not in t)
+    elif label == "RegionForm":
+        for field in ("box", "windYaw", "windPitch", "windStrength", "localDir", "fill", "replace", "shell", "falloff", "spread", "gust", "gustFreq"):
             add("Java WindRegionForm 有 %s" % field, ('"%s"' % field) in t)
-        add("Java WindRegionForm 避开原生 yaw/pitch 撞名", '"yaw"' not in t and '"pitch"' not in t and '"dirX"' not in t)
+        add("Java WindRegionForm 已移除 bendDip/gustLen/gustSpeed 及冲突名",
+            all(('"%s"' % k) not in t for k in ("yaw", "pitch", "dirX", "bendDip", "gustLen", "gustSpeed")))
+    elif label == "SphereForm":
+        add("Java WindSphereForm 已移除 bendDip", '"bendDip"' not in t)
     elif label == "GuideRenderer":
         add("Java GuideRenderer 不篡改渲染栈矩阵", "identity()" not in t and "fillBoxTo(" not in t)
     elif label == "Patcher":
@@ -156,8 +158,7 @@ for label, path in JAVA.items():
         add("Java Patcher 支持检测过期副本", "listOutdatedCopies()" in t)
         add("Java Patcher unzip 剥离单层根目录", "detectSingleWrapperPrefix(" in t)
     elif label == "PatcherUI":
-        add("Java UIPatcherSection 标注版本不匹配需重打",
-            "listOutdatedCopies()" in t and "版本不匹配" in t)
+        add("Java UIPatcherSection 标注版本不匹配需重打", "listOutdatedCopies()" in t and "版本不匹配" in t)
     elif label == "Client":
         add("Java GrassWaveClient 无多余 WorldRenderEvents.START", "WorldRenderEvents" not in t)
 
@@ -177,7 +178,7 @@ bad = 0
 for name, ok, detail in checks:
     if not ok:
         bad += 1
-    print("%s  %-48s %s" % ("OK  " if ok else "FAIL", name, detail))
+    print("%s  %-56s %s" % ("OK  " if ok else "FAIL", name, detail))
 
 print()
 print("共 %d 项，失败 %d 项" % (len(checks), bad))
