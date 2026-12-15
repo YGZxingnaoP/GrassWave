@@ -10,8 +10,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * 参考线的帧边界钩子：renderWorld HEAD 清空排队，render() 里 renderWorld 返回后回放。
- * 没有这两个钩子，Iris 世界里画不出参考线（会被 composite 覆盖）。require = 0 是为了映射变了
- * 也只退化成"当场画"，而不是崩游戏。
  */
 @Mixin(GameRenderer.class)
 public class GameRendererGuideMixin {
@@ -36,7 +34,6 @@ public class GameRendererGuideMixin {
         try {
             WindSphereGuideOverlay.flush();
         } catch (Throwable ignored) {
-            /* 同上 */
         }
     }
 }

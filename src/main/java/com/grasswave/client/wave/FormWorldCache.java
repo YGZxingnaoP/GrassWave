@@ -1,5 +1,6 @@
 package com.grasswave.client.wave;
 
+import mchorse.bbs_mod.forms.entities.IEntity;
 import mchorse.bbs_mod.forms.forms.Form;
 import mchorse.bbs_mod.forms.renderers.FormRenderingContext;
 import net.minecraft.client.MinecraftClient;
@@ -10,30 +11,26 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 /**
- * Form 在世界里的真实原点 / 缩放 / 旋转，靠**反解 MC 的视图矩阵**得到。
+ * Form 在世界里的真实原点 / 缩放 / 旋转，通过反解 MC 相机视图矩阵得到：E = V⁻¹ × M。
  *
- * ★ 1.20.1 的渲染链（读字节码确认）：
- *   GameRenderer.renderWorld:  stack.multiply(Rx(camera.pitch)); stack.multiply(Ry(camera.yaw + 180));
- *   EntityRenderDispatcher:    stack.translate(x - camX, y - camY, z - camZ);
- *   BBS FormRenderer:          applyTransform(form.translate → rotate → scale)
- *   即 form 看到的 M = V × T(相机相对) × 实体旋转 × form。
- *   把 M 直接当世界坐标 = 相机相对 + 带视图旋转（实测：风球风箱全废）；
- *   自己猜 actor 旋转（Ry(180 - yaw)）= MC 并不在这里乘，X/Z 一直镜像。
- * 唯一正确做法：E = V⁻¹ × M —— 平移给原点、三轴列长给缩放、归一化 3×3 给旋转，全都不带任何猜测。
+ * - 以 (entity, form) 双层索引，隔离多 Actor 复用同一 Form。
+ * - 分解 3×3 基底时执行 Gram-Schmidt 正交化并修正 det < 0 负缩放镜像，保证四元数合法。
+ * - toModel() 使用 transformInverse()，绝不原地篡改缓存中的四元数。
  */
 public final class FormWorldCache {
-    /** 超过这个时间没刷新就当过期（form 出屏后回落到实体位置，忽略 translate）。 */
     private static final long STALE_MS = 500L;
     private static final float DEG = (float) (Math.PI / 180.0);
+    private static final Object NO_ENTITY = new Object();
 
-    private static final Map<Form, Entry> CACHE = new IdentityHashMap<>();
+    private static final Map<Object, Map<Form, Entry>> CACHE = new IdentityHashMap<>();
 
     private FormWorldCache() {}
 
-    /** 只在世界渲染（非 UI/预览）时调用。 */
+    /** 只在世界渲染（非 UI / 预览）时调用。 */
     public static void update(Form form, FormRenderingContext context) {
         if (form == null || context == null || context.stack == null) {
             return;
@@ -46,37 +43,22 @@ public final class FormWorldCache {
             return;
         }
 
-        Matrix4f view = new Matrix4f()
+        Matrix4f invView = new Matrix4f()
             .rotationX(camera.getPitch() * DEG)
-            .rotateY((camera.getYaw() + 180.0F) * DEG);
+            .rotateY((camera.getYaw() + 180.0F) * DEG)
+            .invert();
 
-        Matrix4f m = new Matrix4f(new Matrix4f(view).invert())
-            .mul(context.stack.peek().getPositionMatrix());
-
-        Entry e = CACHE.get(form);
+        Matrix4f m = invView.mul(context.stack.peek().getPositionMatrix());
+        Object entityKey = context.entity != null ? context.entity : NO_ENTITY;
+        Map<Form, Entry> byForm = CACHE.computeIfAbsent(entityKey, k -> new IdentityHashMap<>());
+        Entry e = byForm.get(form);
 
         if (e == null) {
             e = new Entry();
-            CACHE.put(form, e);
+            byForm.put(form, e);
         }
 
-        e.x = m.m30() + camera.getPos().x;
-        e.y = m.m31() + camera.getPos().y;
-        e.z = m.m32() + camera.getPos().z;
-        e.sx = len(m.m00(), m.m01(), m.m02());
-        e.sy = len(m.m10(), m.m11(), m.m12());
-        e.sz = len(m.m20(), m.m21(), m.m22());
-
-        if (e.sx > 1.0E-5F && e.sy > 1.0E-5F && e.sz > 1.0E-5F) {
-            /* 去掉缩放后取旋转（列归一化 → 四元数） */
-            Matrix3f basis = new Matrix3f(m)
-                .scale(1.0F / e.sx, 1.0F / e.sy, 1.0F / e.sz);
-
-            basis.getNormalizedRotation(e.rot);
-        } else {
-            e.rot.identity();
-        }
-
+        decompose(m, camera.getPos().x, camera.getPos().y, camera.getPos().z, e);
         e.time = System.currentTimeMillis();
 
         if (CACHE.size() > 64) {
@@ -84,13 +66,77 @@ public final class FormWorldCache {
         }
     }
 
-    /** 新鲜的话返回真实变换，否则 null（调用方回落到实体位置）。 */
-    public static Entry get(Form form) {
+    /** 将 4×4 仿射矩阵分解为世界原点、三轴缩放与合法 SO(3) 旋转四元数（局部 → 世界）。 */
+    public static void decompose(Matrix4f m, double offsetX, double offsetY, double offsetZ, Entry out) {
+        out.x = m.m30() + offsetX;
+        out.y = m.m31() + offsetY;
+        out.z = m.m32() + offsetZ;
+
+        Vector3f cx = new Vector3f(m.m00(), m.m01(), m.m02());
+        Vector3f cy = new Vector3f(m.m10(), m.m11(), m.m12());
+        Vector3f cz = new Vector3f(m.m20(), m.m21(), m.m22());
+
+        out.sx = cx.length();
+        out.sy = cy.length();
+        out.sz = cz.length();
+
+        if (out.sx <= 1.0E-5F || out.sy <= 1.0E-5F || out.sz <= 1.0E-5F) {
+            out.rot.identity();
+
+            return;
+        }
+
+        cx.div(out.sx);
+        cy.div(out.sy);
+        cz.div(out.sz);
+
+        /* Gram-Schmidt 正交化，抵消父级非等比缩放 + 旋转带来的切变 */
+        cy.fma(-cy.dot(cx), cx);
+
+        if (cy.lengthSquared() <= 1.0E-8F) {
+            out.rot.identity();
+
+            return;
+        }
+
+        cy.normalize();
+        cz.fma(-cz.dot(cx), cx);
+        cz.fma(-cz.dot(cy), cy);
+
+        if (cz.lengthSquared() <= 1.0E-8F) {
+            cz.set(cx).cross(cy);
+        } else {
+            cz.normalize();
+        }
+
+        /* 负缩放（镜像）会使 det < 0，翻转一轴恢复右手系 SO(3) */
+        if (new Vector3f(cx).cross(cy).dot(cz) < 0.0F) {
+            cx.negate();
+        }
+
+        Matrix3f basis = new Matrix3f(
+            cx.x, cx.y, cx.z,
+            cy.x, cy.y, cy.z,
+            cz.x, cz.y, cz.z
+        );
+
+        basis.getNormalizedRotation(out.rot);
+    }
+
+    /** 新鲜的话返回真实变换，否则 null。 */
+    public static Entry get(IEntity entity, Form form) {
         if (form == null) {
             return null;
         }
 
-        Entry e = CACHE.get(form);
+        Object entityKey = entity != null ? entity : NO_ENTITY;
+        Map<Form, Entry> byForm = CACHE.get(entityKey);
+
+        if (byForm == null) {
+            return null;
+        }
+
+        Entry e = byForm.get(form);
 
         if (e == null || System.currentTimeMillis() - e.time > STALE_MS) {
             return null;
@@ -99,23 +145,28 @@ public final class FormWorldCache {
         return e;
     }
 
-    /** 供渲染器用：世界方向转成 form 的模型空间方向（箭头要用）。 */
-    public static void toModel(Form form, Vector3f dir) {
-        Entry e = get(form);
+    /** 世界方向 → 模型空间方向（只读，不修改缓存的 e.rot）。 */
+    public static void toModel(IEntity entity, Form form, Vector3f dir) {
+        Entry e = get(entity, form);
 
         if (e != null) {
-            e.rot.conjugate().transform(dir);
+            e.rot.transformInverse(dir);
         }
     }
 
     private static void prune() {
         long now = System.currentTimeMillis();
+        Iterator<Map.Entry<Object, Map<Form, Entry>>> outer = CACHE.entrySet().iterator();
 
-        CACHE.entrySet().removeIf(entry -> now - entry.getValue().time > STALE_MS);
-    }
+        while (outer.hasNext()) {
+            Map<Form, Entry> byForm = outer.next().getValue();
 
-    private static float len(float x, float y, float z) {
-        return (float) Math.sqrt(x * x + y * y + z * z);
+            byForm.entrySet().removeIf(entry -> now - entry.getValue().time > STALE_MS);
+
+            if (byForm.isEmpty()) {
+                outer.remove();
+            }
+        }
     }
 
     public static final class Entry {
@@ -125,7 +176,7 @@ public final class FormWorldCache {
         public float sx = 1.0F;
         public float sy = 1.0F;
         public float sz = 1.0F;
-        /** 模型 → 世界。 */
+        /** 模型局部 → 世界。 */
         public final Quaternionf rot = new Quaternionf();
         long time;
     }

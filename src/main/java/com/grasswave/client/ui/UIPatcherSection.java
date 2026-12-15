@@ -17,29 +17,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 设置页里的光影补丁面板（列表式，抄 irlite 的 UIPatcherSection）。
- *
- * <pre>
- *   光影补丁 v33                          [刷新] [打开目录]
- *   源包
- *   ┌──────────────────────────────────────────┐
- *   │ ComplementaryUnbound_r5.9.3.zip          │  滚动列表（h=80）
- *   └──────────────────────────────────────────┘
- *   补丁
- *   ┌──────────────────────────────────────────┐
- *   │ Complementary（最低 r5.5+）                │  （h=52）
- *   │ IterationRP（最低 v0.8.26+）               │
- *   └──────────────────────────────────────────┘
- *   最低 r5.5+ · 已验证 r5.9.3 / r5.8.1
- *   [一键补丁]
- *   完成：xxx_GrassWave（光影菜单里选它）
- * </pre>
- *
- * 文案原则：一屏看得完，不写长句；版本信息全部来自 .gw 头部的
- * {@code @name / @minpack / @tested}，改补丁不用改 Java。
+ * 设置页里的光影补丁面板：列表选择源包与补丁、检测旧版本不匹配并醒目提示重打。
  */
 public final class UIPatcherSection {
     private static final int OK_COLOR = 0x55FF55;
+    private static final int WARN_COLOR = 0xFFAA00;
     private static final int ERR_COLOR = 0xFF5555;
     private static final int META_COLOR = 0xAAAAAA;
 
@@ -53,6 +35,18 @@ public final class UIPatcherSection {
         final String selected = PatchSelection.pack();
 
         options.add(header(rebuild));
+
+        /* ── 全局过期副本提醒（只要存在版本 != Patcher.VERSION 的副本就置顶标红） ── */
+        List<String> outdated = Patcher.listOutdatedCopies();
+
+        if (!outdated.isEmpty()) {
+            String summary = outdated.get(0) + (outdated.size() > 1 ? " 等 " + outdated.size() + " 个" : "");
+            UIText banner = new UIText(IKey.constant(
+                "⚠ 检测到旧版补丁副本（与当前 v" + Patcher.VERSION + " 不匹配，需要重新打补丁并重载光影）：" + summary
+            )).color(ERR_COLOR, true);
+
+            options.add(banner);
+        }
 
         /* ── 源包 ──────────────────────────────────────────────── */
         options.add(UI.label(IKey.constant("源包")));
@@ -103,7 +97,7 @@ public final class UIPatcherSection {
         patches.setCurrentValue(PatchSelection.patch());
         options.add(patches);
 
-        /* ── 版本信息（一行） ──────────────────────────────────── */
+        /* ── 版本信息（版本不匹配时高亮标红提示重打） ─────────────── */
         metaLabel = new UIText(IKey.constant("")).color(META_COLOR, true);
         options.add(metaLabel);
         updateMeta();
@@ -125,7 +119,7 @@ public final class UIPatcherSection {
         setStatus(PatchSelection.status());
     }
 
-    /** 一行灰字：这个补丁最低支持到哪个版本、在哪些版本上验证过（版本对不上时变红）。 */
+    /** 展示补丁兼容版本，并对选定源包的旧副本做显著版本不匹配提示。 */
     private static void updateMeta() {
         if (metaLabel == null) {
             return;
@@ -134,7 +128,7 @@ public final class UIPatcherSection {
         String pack = PatchSelection.pack();
 
         if (pack.isEmpty()) {
-            setMeta("先选源包（只复制，不改原包）", META_COLOR);
+            setMeta("先选源包（只复制，不改原包；当前补丁版本 v" + Patcher.VERSION + "）", META_COLOR);
 
             return;
         }
@@ -151,11 +145,13 @@ public final class UIPatcherSection {
         int existing = Patcher.existingVersion(pack);
 
         if (existing == -1) {
-            setMeta(sb + " · 旧副本无版本标记，建议重打", ERR_COLOR);
+            setMeta("⚠ 该包副本无版本标记（当前需要 v" + Patcher.VERSION + "），请重新打补丁！", ERR_COLOR);
         } else if (existing > 0 && existing != Patcher.VERSION) {
-            setMeta("副本是 v" + existing + "，请重打", ERR_COLOR);
+            setMeta("⚠ 版本不匹配：现有副本为 v" + existing + "，当前模组需要 v" + Patcher.VERSION + "，请点击「一键补丁」重打！", ERR_COLOR);
+        } else if (existing == Patcher.VERSION) {
+            setMeta(sb + " · 已是最新补丁 v" + Patcher.VERSION, OK_COLOR);
         } else {
-            setMeta(sb.toString(), META_COLOR);
+            setMeta(sb + " · 尚未生成副本（将写入 v" + Patcher.VERSION + "）", WARN_COLOR);
         }
     }
 
@@ -172,7 +168,7 @@ public final class UIPatcherSection {
         boolean ok = text.startsWith("完成");
 
         statusLabel.text(IKey.constant(text.isEmpty() ? "还没打过" : text));
-        statusLabel.color(ok ? OK_COLOR : ERR_COLOR, true);
+        statusLabel.color(ok ? OK_COLOR : (text.isEmpty() ? META_COLOR : ERR_COLOR), true);
     }
 
     private static UIElement header(Runnable rebuild) {

@@ -13,9 +13,9 @@ import net.minecraft.client.util.math.MatrixStack;
 import org.joml.Vector3f;
 
 /**
- * 风箱渲染器：风箱没有几何体（作用全在 shader 里），这里只画参考线框 + 风向箭头。
- * 可见性四道门与风球一致：guides() 关 → 不画；阴影 pass / picking pass → 不画；
- * 世界内的线还要过 guideVisible()（Cubed 的 IRL 开关）。Iris 开着时延迟到 renderWorld 之后。
+ * 风箱渲染器：仅画参考线框 + 风向箭头。
+ * 可见性四道门与风球一致：guides() / 阴影 pass / picking pass / guideVisible()；
+ * Iris 开着时延迟到 renderWorld 之后回放。
  */
 public class WindRegionFormRenderer extends FormRenderer<WindRegionForm> {
     public WindRegionFormRenderer(WindRegionForm form) {
@@ -30,8 +30,6 @@ public class WindRegionFormRenderer extends FormRenderer<WindRegionForm> {
 
         boolean world = context.type == FormRenderType.ENTITY || context.type == FormRenderType.MODEL_BLOCK;
 
-        /* ★ 真实原点每帧都要（风箱靠它定位），跟参考线开关无关：
-           guides() 关掉时只是不画线，受力范围仍然必须正确。 */
         if (world && !context.isPicking() && !BBSRendering.isIrisShadowPass()) {
             FormWorldCache.update(this.form, context);
         }
@@ -41,18 +39,13 @@ public class WindRegionFormRenderer extends FormRenderer<WindRegionForm> {
         }
 
         try {
-            if (BBSRendering.isIrisShadowPass()) {
-                return;
-            }
-
-            if (context.isPicking()) {
+            if (BBSRendering.isIrisShadowPass() || context.isPicking()) {
                 return;
             }
 
             boolean editor = context.type == FormRenderType.PREVIEW || context.modelRenderer || context.ui;
 
             if (editor) {
-                /* 编辑预览不看 Cubed 开关，否则关掉 IRL 后就再也调不了风箱了 */
                 this.guide(context, false);
 
                 return;
@@ -66,23 +59,22 @@ public class WindRegionFormRenderer extends FormRenderer<WindRegionForm> {
                 this.guide(context, true);
             }
         } catch (Throwable ignored) {
-            /* 参考线是纯装饰，画失败不能影响正常渲染 */
         }
     }
 
-    /** @param world true = 世界里的线（Iris 开着要延后到 renderWorld 之后画） */
     private void guide(FormRenderingContext context, boolean world) {
-        /* 尺寸完全由 form 的 transform 决定：线框画的就是基准半长，
-           栈里已经带着 scale，所以放大缩小时线框和实际受力范围一起变。 */
         float half = WindRegionForm.BASE_HALF;
         MatrixStack stack = context.stack;
 
         boolean box = this.form.box.get();
         Color color = this.form.replace.get() ? WindRegionGuideRenderer.COLOR_REPLACE : WindRegionGuideRenderer.COLOR;
 
-        /* 世界风向 → 模型空间：用反解出来的真实旋转的逆（和 shader 端 conj(rot) 完全同一个） */
-        Vector3f dir = new Vector3f(this.form.dirX.get(), this.form.dirY.get(), this.form.dirZ.get());
-        FormWorldCache.toModel(this.form, dir);
+        Vector3f dir = this.form.windVector(new Vector3f());
+
+        /* 世界风向在世界渲染态需转回模型局部空间；局部风向或编辑预览态已在模型空间，无需反旋 */
+        if (world && !this.form.localDir.get()) {
+            FormWorldCache.toModel(context.entity, this.form, dir);
+        }
 
         if (world && WindSphereGuideOverlay.defer(stack, color, s -> WindRegionGuideRenderer.render(s, color, box, half, half, half, dir))) {
             return;

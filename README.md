@@ -30,7 +30,7 @@
 
 | | 功能 | 一句话说明 |
 |---|---|---|
-| 🌬️ | **全局风向** | 三个光影曲线选项 `WIND_DIR_X / Y / Z`，能打关键帧。方向、强度、二格高植物的上段拉伸都可控 |
+| 🌬️ | **全局风向** | 三条极坐标光影曲线 `WIND_YAW / WIND_PITCH / WIND_STRENGTH`，能打关键帧。转向全程不断风，方向、强度、二格高植物上段拉伸全可控 |
 | 💥 | **风球 Form** | 一个球，只在球面附近推草。用来做落地冲击、爆炸、旋涡 |
 | 🟩 | **风箱 Form** | 一块方盒或椭球，只在里面推草。可以各箱不同方向、不同强度 |
 | 🔧 | **一键补丁** | 在 BBS 面板里点两下，把补丁打进你的光影包（源包只读，失败自动删副本） |
@@ -60,13 +60,13 @@ BBS 设置 → `风球（GrassWave）` → 源包列表里点你的包 → 补�
 
 ![光影曲线](docs/images/02-curves.webp)
 
-① 时间轴上会出现四条曲线轨道：`Wind Direction X…` / `Wind Vertical (U…` / `Wind Direction Z…` / `太阳旋转`
+① 时间轴上会出现四条曲线轨道：`Wind Yaw`（风向角）/ `Wind Pitch`（风倾角）/ `Wind Strength`（全局风强度）/ `太阳旋转`
 
-- 选中「曲线」→「编辑关键帧」，就是给 `WIND_DIR_*` 打关键帧 
+- 选中「曲线」→「编辑关键帧」，即可动画化控制 `WIND_YAW / WIND_PITCH / WIND_STRENGTH`
 
-* 三个值组成一个向量：方向 = 风吹向，长度 = 强度（超过 1 会继续加大倒伏和拉伸）
-* 三个都填 0 = 完全等于原版光影，一个像素都不差
-* 范围 `-10.0 ~ 10.0`，步长 `0.1`；`WIND_DIR_Y` 是上升 / 下压
+* **极坐标参数（方向与强度解耦）**：`WIND_YAW` 控制水平风向（`-360° ~ 360°`，与 MC 朝向一致：`0° = +Z 南`，`90° = -X 西`，`180° = -Z 北`，`-90° = +X 东`），`WIND_PITCH` 控制垂直抬起/下压（`-90° ~ 90°`），`WIND_STRENGTH` 控制强度（`-10.0 ~ 10.0`，负值反向）
+* 给 `WIND_YAW` 打关键帧反向（如 `0° → 180°`）时，风向沿圆弧顺滑旋转，**全程保持满风力，不会先归零再起风**
+* `WIND_STRENGTH = 0.0` 时完全等于原版光影，一个像素都不差
 
 #### B. Morph：风球和风箱awa
 
@@ -100,7 +100,7 @@ BBS 里 Form 是通过 Morph /「添加 Form」面板加的，风球和风箱都
 ![风箱](docs/images/04-region.webp)
 
 ① 同一个「风球」分类里选中「风箱」（图标是蓝色箭头）
-② 时间轴上是它的九个参数：`box` / `dirX` / `dirY` / `dirZ` / `fill` / `replace` / `shell` / `falloff` / `spread`
+② 时间轴上是它的十个参数：`box` / `windYaw` / `windPitch` / `windStrength` / `localDir` / `fill` / `replace` / `shell` / `falloff` / `spread`
 
 ![风箱转角度](docs/images/05-region-rotated.webp)
 
@@ -109,7 +109,8 @@ BBS 里 Form 是通过 Morph /「添加 Form」面板加的，风球和风箱都
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `box` | 开 | **方状**：开 = 长方体，关 = 椭球（椭球的三条轴可以不一样长） |
-| `dirX` / `dirY` / `dirZ` | 0 / 0 / 0 | **风向**：直接填一个方向向量：`(1,0,0)` = 往 +X 吹，`(0,1,0)` = 往上抬，`(0,-1,0)` = 往下压。**这个向量的长度就是强度**，全 0 = 不吹 |
+| `windYaw` / `windPitch` / `windStrength` | 0 / 0 / 0 | **极坐标风向**：`windYaw` 水平角（`-360° ~ 360°`）、`windPitch` 倾角（`-90° ~ 90°`）、`windStrength` 强度（`-10 ~ 10`，0 = 不吹，负值反向）。转向时沿弧线过渡，不经过 0 点停顿；面板底部提供 `+X/-X/+Z/-Z/+Y/-Y/归零` 快捷按钮 |
+| `localDir` | 开 | **随箱旋转（局部风向）**：开 = 风向绑定在风箱局部坐标系，直接旋转 Form 即可带动风向丝滑转向；关 = 固定世界坐标方向 |
 | `fill` | 填充 | 填充 = 整块空间都受力；关掉 = 只有边界一圈受力 |
 | `replace` | 关 | 关：这块地额外加一份推力，全局风照旧。开：推力完全一样，另外把这块地里的**全局风向**换成箱子的方向（力度不变，只换方向）。全局风为 0 时开和关没有任何区别 |
 | `shell` | 0.30 | **球壳厚度**：边界过渡带的宽度下限，单位是「半长的倍数」。0.3 = 边界内外各 0.3×半长 的范围里逐渐受力 / 逐渐消失。`fill` 开着时它决定边界**外侧**的过渡宽度；`fill` 关掉才是内外两侧对称的一圈 |
@@ -135,7 +136,7 @@ BBS 里 Form 是通过 Morph /「添加 Form」面板加的，风球和风箱都
 
 ---
 
-## 主要实现原理（DeepSeek v4.1 flash 辅助）
+## 主要实现原理
 
 > 实现原理部分
 > 感兴趣的可以康康awa
@@ -144,39 +145,41 @@ BBS 里 Form 是通过 Morph /「添加 Form」面板加的，风球和风箱都
 
 | 改什么 | 怎么改 |
 |---|---|
-| 新增 `WindControl.glsl` | 把 `WIND_DIR_X/Y/Z` 解成「水平单位方向 `hdir` + 强度 `\|W\|` + 水平占比」，供植被调用 |
-| 替换 1 行位移 | 草的世界位移从 `原摆动` 变成 `原摆动 + 顺风倒伏 + 风球 / 风箱推力`（三项单位都是**格**） |
+| 新增 `WindControl.glsl` | 把极坐标 `WIND_YAW / WIND_PITCH / WIND_STRENGTH` 解成三维风向量、`hdir`、强度与水平占比，转向不断风 |
+| 替换位移与单顶点缓存 | 每顶点开头调用一次 `GrassWavePrepareRegion()` 缓存 4 个风箱的累加结果；草与树叶的世界位移由 `原摆动 + 顺风倒伏 + 风球 / 风箱推力` 组成（三项单位都是**格**） |
 | 二格高植物上段 | 高度权重从「整段平移」改成 `0 → 1 → 2` 的直线，与 Complementary 的 `waveMult` 对齐 |
 
 两个包的注入位置不同，落点数值刻意一致：
 
 | | Complementary | IterationRP |
 |---|---|---|
-| 注入点 | `DoWave_Foliage()` 的 `wave` 向量（风球加法、风箱梳理都在这里） | `WavingPlants()` 的 `worldPos`（摆动 / 倒伏 / 推力逐项相加） |
-| 倒伏量 | `WIND_LEAN_FOLIAGE(5.0) × 0.1` = **0.5 格** | `WIND_LEAN_BLOCKS` = **0.5 格** |
-| 竖直 | `-\|倒伏\| × 0.10`，气流 `0.06/格` | 同左 |
-| 采样点 | 位移之前的原始世界坐标 | 同左（先存 `gwSamplePos` 再动 `worldPos`） |
+| 注入点 | `DoWave()` 预处理风箱，`DoWave_Foliage / DoWave_Leaves` 内施加全局风、风球与风箱梳理 | `WavingPlants()` 草与树叶分支均先 `GrassWavePrepareRegion()`，再逐项叠加摆动 / 倒伏 / 风球 / 风箱 |
+| 倒伏量 | `WIND_LEAN_FOLIAGE(5.0) × 0.1` = **0.5 格** | `WIND_LEAN_BLOCKS` = **0.5 格**（树叶 ×0.8） |
+| 竖直 | `-(\|倒伏\| + \|水平推力\|) × 0.10`，气流 `0.06/格` | 同左 |
+| 采样点 | 位移之前的原始世界坐标，风箱 Y 取 `floor(y - 0.5)` | 同左（先存 `gwSamplePos` / `gwLeafPos` 再动 `worldPos`） |
 
-`WIND_DIR_*` 能打关键帧，是因为 BBS 会把 `#define WIND_DIR_X 0.0 //[...]` 改写成真正的 uniform（选项名还必须在 `lang/*.lang` 里注册）。
+`WIND_YAW / WIND_PITCH / WIND_STRENGTH` 能打关键帧，是因为 BBS 会把 `#define WIND_* 0.0 //[...]` 改写成真正的 uniform（选项名还必须在 `lang/*.lang` 里注册）。
 
 ### 2. 位移公式
 
 ```glsl
-hdir = normalize(WIND_DIR.xz)
-lean = hdir * 0.5 * |WIND_DIR| * heightWeight    // 顺风倒伏（格），全场
-sway = offset * windStrength                     // 包自己的摆动，原样保留
+raw  = vec3(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)) * strength
+raw  = GrassWaveWind(raw)                         // 替换风箱：水平面 SLERP 角度插值，反向不归零
+lean = hdir * 0.5 * |raw| * heightWeight          // 顺风倒伏（格），全场
+sway = offset * windStrength                      // 包自己的摆动，原样保留
 
 push   = (f / |f|) * amp                          // 风球：矢量加法 + 软膝，封顶 1.6 格
-combed = dir * (along + 0.5*|dir|) + side * (cross * 0.35)   // 风箱：梳理（沿 dir 保留振荡）
-wave.xz = mix(wave.xz + push.xz, combed + push.xz, profSum)  // 风箱：按覆盖率混入，盒外 profSum = 0
+combed = D * along + P * (cross * 0.35)           // 风箱：梳理方向（保留沿 D 的振荡）
+cover  = clamp(profSum, 0, 1) * min(hRg, 1)       // 乘 min(hRg, 1) 消除零点侧风跳变
+wave.xz = mix(wave.xz, combed, cover) + fRg.xz * 0.5 + push.xz   // 倒伏移出 mix，保持一次线性 prof
 
-worldPos    += wave * heightWeight                // wave 已含 摆动 / 倒伏 / 推力
+worldPos    += wave * heightWeight
 worldPos.y  += -(|lean| + |水平推力|) * 0.10       // 只补一点下沉
 
 heightWeight：单格植物 0 → 1；二格高上段 1 → 2
 ```
 
-`|WIND_DIR| = 0` 且 `regionCount = 0` 时 `lean = push = 0`，位移逐位等于原版光影。
+`WIND_STRENGTH = 0` 且 `waveCount = regionCount = 0` 时，着色器早退，位移逐位等于原版光影。
 
 ### 3. 风球的数学
 
@@ -205,47 +208,42 @@ amp  = 1.6 * mag / (1.6 + mag),  mag = 0.5 * |f|      // 软膝 → 推力（格
 每个风箱推 17 个 uniform（`rg{i}X/Y/Z/HX/HY/HZ/DX/DY/DZ/E/T/S/QX/QY/QZ/QW/M`）+ `regionCount`，共 4 个槽位。
 
 ```glsl
-// 世界坐标 → 箱子自己的坐标系（QX..QW 是 Form 变换矩阵里的旋转四元数）
-l = conj(rot) · (p - c);     q = l / h
+// 世界坐标 → 箱子局部坐标系（未旋转时 rot.w >= 0.99999 直接跳过四元数叉乘）
+l = (rot.w < 0.99999) ? conj(rot) · (p - c) : (p - c);     q = l / h
 ddRaw = box ? max(|qx|,|qy|,|qz|) - 1 : length(q) - 1
-W  = T + max(k, 0)                       // 受力带宽度
-prof = pow(exp(-3u) * max(0, 1-u*u), E)  // u = |dd| / W
-fadd += dv * prof                        // 箱内 prof = 1 → 满力（填充模式内部不衰减）
+W     = T + max(k, 0)                                       // 过渡带宽度
+maskIn = (fill && k < 0) ? ((ddRaw < 0) ? smoothstep(0, min(1, -k), -ddRaw) : 0) : 1
+prof  = pow(exp(-3u) * max(0, 1-u*u), E) * maskIn           // 盒内 prof = 1；负 spread 盒外严格 0
+occ   = fill ? ((1 - smoothstep(0, W, ddRaw)) * maskIn) : prof
+fadd += dv * prof
 ```
 
-箱子的中心、缩放、旋转都来自 MC 的渲染矩阵：`E = V⁻¹ · M`（`V` 是相机视图矩阵，`M` 是 form 实际渲染用的栈矩阵）。所以 actor 转身、Form 旋转、缩放全都跟得上，也不会出现坐标镜像。
+箱子的中心、缩放、旋转通过反解 MC 相机视图矩阵得到：`E = V⁻¹ · M`（`V` 是相机视图矩阵，`M` 是 Form 实际渲染栈矩阵）。分解 3×3 基底时会执行 Gram-Schmidt 正交化并修正负缩放镜像（`det < 0`），保证四元数始终合法且只读不篡改。出屏超过 500ms 未渲染时，用 BBS 的 `FilmMatrices` 叠加 `form.transform` 兜底，保留完整平移与旋转。
 
-**推力量级与全局风对齐**（v37）：
+**推力量级与全局风对齐**：
 
 | | 全局风 | 风箱 | 风球 |
 |---|---|---|---|
 | 每单位强度 | `5.0 × 0.1` = **0.5 格** | `0.5 × \|dir\|` = **0.5 格** | 软膝，封顶 1.6 格 |
-| 方向 | 混成顺风单向（侧向 ×0.35） | 同一套梳理式（侧向 ×0.35） | 从球心向外 |
-| 叠加 | 全场 | 盒内再叠一份 | 球面附近再叠一份 |
+| 方向 | 极坐标 + 顺风梳理（侧向 ×0.35） | 极坐标/局部风向 + 同一套梳理（侧向 ×0.35） | 从球心向外 |
+| 替换过渡 | — | 水平 XZ 平面角度球面插值（SLERP），180° 反向不归零 | — |
 
-- **球和箱各自算推力再相加**，方向相反时不会互相抵消（v37 前的写法是先求和再归一化，会被抵消成 0）。
-- 风箱的梳理只换**方向分布**，沿 `dir` 的投影原样保留（振荡不丢）→ 推力一消失草不会「啪」地弹回。
-- 盒内 `prof` 恒为 1 → **满力，没有任何内部衰减**；盒外 `profSum = 0` → 一个字节都不动。
-- 箱内是否受力按**植物根部**的 Y 判定，而且根部 Y 取 `floor(y - 0.5)`：
-  - 接缝那一层有**两枚重合顶点**（下段顶边 / 上段底边），`floor(y)` 会让它们算出相差 1 格的根部 → `prof` 不同 → 草从中间裂开；
-  - `floor(y - 0.5)` 让两边都得到同一个根部 y，整株一个推力，两格高的草也是干净的一次线性倒伏。
-- **采样一律用位移之前的坐标**：推力、倒伏、升降气流都按顶点原始世界坐标算。拿「已经吹歪的坐标」去采样会变成 `位移 → 采样 → 更大位移` 的正反馈（上段 `heightWeight = 2` 先动得最多，于是上段越推越多、中间断开）。
+- **每顶点只采样一次风箱**：`GrassWavePrepareRegion` 在植被着色入口一次算完 4 个风箱的 `fadd / vrep / takeOver / profSum`，后续替换风向、水平倒伏、梳理、竖直气流全部复用缓存（IterationRP 由 7 次降为 1 次，Complementary 由 3 次降为 1 次）。
+- **球和箱各自算推力再相加**，方向相反时不会互相抵消；风箱的水平倒伏量移出 `mix` 直接加，过渡带呈一次线性衰减，双包手感一致。
+- **植物根部 Y 统一取 `floor(y - 0.5)`**：接缝处下段顶边与上段底边两枚重合顶点落到同一个根部，替换风向与推力全株一致、不断裂。
+- **采样一律用位移之前的坐标**：避免 `位移 → 采样 → 更大位移` 的正反馈。
 
-### 5. 六条硬约束（不遵守就会坏喵，蠢蛋大肥鱼就踩坑了喵）
+### 5. 关键约束
 
 | 约束 | 违反后的表现 |
 |---|---|
-| 推力只**叠加**、绝不把摆动整段替换成常量 | 风一过草「啪」地弹回原样（梳理只换方向、保留沿 `dir` 的投影，才不会） |
-| 采样必须在**位移之前** | `位移 → 采样 → 更大位移` 的正反馈：上段先被推远，采样点漂进/漂出 `spread` 过渡带，越推越多 → 中间断开 |
-| 根部 Y 必须 `floor(y - 0.5)`，不能用 `floor(y)` | 接缝两枚重合顶点相差 1 格 → `prof` 不同 → 草从中间裂开 |
+| 推力只**叠加**、绝不把摆动整段替换成常量 | 风一过草「啪」地弹回原样（梳理保留沿 `dir` 的投影且 `cover` 乘 `min(hRg, 1)`，过零亦连续） |
+| 方向与强度用**极坐标 / SLERP** 解耦 | 笛卡尔 `(X,Y,Z)` 或线性 `mix` 反向切换时必然经过 `0`，导致风先停顿再反向起风 |
+| 采样必须在**位移之前** | `位移 → 采样 → 更大位移` 的正反馈：上段越推越多、中间断开 |
+| 根部 Y 必须 `floor(y - 0.5)`，不能用 `floor(y)` | 接缝两枚重合顶点相差 1 格 → `prof` 不同 → 两格高草从中间裂开 |
 | 风向不进噪声采样坐标 | IRP 噪声靠 `timer × 方向` 推进（`timer` 几千秒），改风向 = 平移噪声场 → 整片草抽搐 |
 | 倒伏量按「格」直接加，不乘 `windStrength` | 倒伏随阵风噪声一伸一缩，幅度也对不上 Complementary |
-| 只有连续量：不用逐 tick 速度、不设阈值 | 20 Hz 阶跃 → 一顿一顿 |
-
-另外两个坐标坑（都真踩过）：
-
-* `form.transform.translate` **不是**世界坐标 —— 它在 `rotateY(180 − yaw)` 之后的局部空间里，直接当偏移用会让风球 / 风箱整体镜像（X、Z 反）。
-* 渲染矩阵也**不是**世界坐标 —— 里面含相机视图旋转，且是相机相对坐标。必须先反解：`E = V⁻¹ · M`。
+| 反解矩阵且**绝不原地修改四元数** | 原地 `conjugate()` 会篡改缓存并导致风箱旋转完全反向；负缩放未翻正会损坏四元数 |
 
 ---
 
@@ -258,7 +256,7 @@ fadd += dv * prof                        // 箱内 prof = 1 → 满力（填充�
 gradlew remapJar
 ```
 
-产物在 `build/libs/grasswave-1.1.0.jar`，丢进 `mods/` 即可。
+产物在 `build/libs/grasswave-1.1.1.jar`，丢进 `mods/` 即可。
 
 环境：**Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 
@@ -281,7 +279,7 @@ python tools/annotate_shots.py     # 重新生成 docs/images 里的教学图（
 4. `IterationRP` 默认是关着植被摆动的，补丁会**强制打开** `WAVING_PLANTS`（否则注入的代码不进编译）；`SHADOW_WAVING_PLANTS` 保持默认关闭。
 5. 补丁器**不会**自动重载光影，打完之后自己去光影菜单里选一次。
 6. 参考线（风球的 3 个环 + 3 轴、风箱的 12 条棱 + 3 轴 + 箭头）跟随 GrassWave 的 `show_guides`；可选联动 **BBS Cubed** 的「IRL」可见性开关（`follow_irl_visibility`，默认开）。关掉它就只认 GrassWave 自己的开关；没装 Cubed 时这一项没有作用。
-7. 风球 / 风箱的位置来自渲染矩阵反解，Form 出屏超过 0.5 秒没有新数据时，只能用 actor 的位置（此时 Form 自己的 `translate` 不生效）。
+7. 风球 / 风箱的位置与旋转优先取渲染矩阵反解；Form 出屏超过 0.5 秒未渲染时，会自动用 `FilmMatrices` 叠加 `form.transform` 兜底，保留平移、旋转与缩放。
 8. 风球是各向同性的：给风球做非等比缩放时，半径按三个轴的平均值算。
 
 ---

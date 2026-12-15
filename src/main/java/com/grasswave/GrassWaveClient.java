@@ -18,7 +18,6 @@ import java.nio.file.StandardCopyOption;
 
 /**
  * GrassWave 客户端入口：释放 jar 内置图标并注册成 BBS 外部资源包，注册风球 / 风箱 Form 与渲染器。
- * 光影补丁不在这里跑 —— 只有设置页里的「Patch shaders now」按钮会触发（见 UISettingsOverlayPanelMixin）。
  */
 public class GrassWaveClient implements ClientModInitializer {
     public static final String MOD_ID = "grasswave";
@@ -50,7 +49,6 @@ public class GrassWaveClient implements ClientModInitializer {
         }
     }
 
-    /** 释放图标资源并注册成 BBS 资源包（供 Form 图标使用）。少一个图标就少一个 form 的图标。 */
     private static void registerIconAssets() {
         Path dir = FabricLoader.getInstance().getGameDir().resolve("config").resolve(MOD_ID);
         boolean any = false;

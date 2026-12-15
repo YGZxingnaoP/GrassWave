@@ -7,9 +7,9 @@ import java.util.Map;
 
 /**
  * 风箱数据的中转站，结构与 {@link WaveRegistry} 一致：每帧 beginFrame → submit × N → endFrame。
- * - 每帧重建；胶片停渲染超过 STALE_MS 后 count() 在 FADE_MS 内滑到 0（shader 侧逐风箱早退）。
+ * - 每帧重建；胶片停渲染超过 STALE_MS 后风向强度在 FADE_MS 内平滑淡出到 0，最后 count() 归零。
  * - IdentityHashMap 以 form/实体实例为键，不会撞车。
- * - 推给 shader 的是**相机相对坐标**，远离原点时不丢精度。
+ * - 推给 shader 的是相机相对坐标，远离原点时不丢精度。
  * - endFrame 只保留离相机最近的 {@link #MAX_REGIONS} 个，其余槽位清零（HX=HY=HZ=0）。
  */
 public final class RegionRegistry {
@@ -149,7 +149,13 @@ public final class RegionRegistry {
         stamp = System.currentTimeMillis();
     }
 
-    /** 1 = 数据新鲜；胶片停渲染后在 FADE_MS 内滑到 0（= shader 里 4 个风箱全部早退）。 */
+    public static void clear() {
+        PENDING.clear();
+        active = 0;
+        stamp = 0L;
+    }
+
+    /** 1 = 数据新鲜；胶片停渲染后在 FADE_MS 内滑到 0。 */
     private static float fade() {
         if (active <= 0) {
             return 0.0F;
@@ -176,9 +182,10 @@ public final class RegionRegistry {
     public static float getHX(int i) { return HX[i]; }
     public static float getHY(int i) { return HY[i]; }
     public static float getHZ(int i) { return HZ[i]; }
-    public static float getDX(int i) { return DX[i]; }
-    public static float getDY(int i) { return DY[i]; }
-    public static float getDZ(int i) { return DZ[i]; }
+    /** 风向量带淡出：与 WaveRegistry.getS 一致，停播后平滑滑到 0，不再硬切。 */
+    public static float getDX(int i) { return DX[i] * fade(); }
+    public static float getDY(int i) { return DY[i] * fade(); }
+    public static float getDZ(int i) { return DZ[i] * fade(); }
     public static float getE(int i) { return E[i]; }
     public static float getT(int i) { return T[i]; }
     public static float getS(int i) { return S[i]; }

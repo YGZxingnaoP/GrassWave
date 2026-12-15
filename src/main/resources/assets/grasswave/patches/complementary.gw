@@ -2,59 +2,38 @@
 @name Complementary
 @minpack r5.5+
 @tested r5.9.3 / r5.8.1
-@version 40
+@version 41
 
 @file shaders/lib/misc/windControl.glsl
 <<<
-/* ============================================================================
-   WindControl — 可编辑的风向向量（Complementary 公共包版）
-   ----------------------------------------------------------------------------
-   选项定义在 lib/common.glsl 的 WAVING_* 区块里，范围 -10.0 ~ 10.0：
-       WIND_DIR_X   风朝世界 +X 吹的分量
-       WIND_DIR_Y   上升 / 下压气流
-       WIND_DIR_Z   风朝世界 +Z 吹的分量
-
-   向量语义（长度不再是 0~1 的限制）：
-       · 方向 = 归一化后的三维方向，即"风吹向"。
-       · 长度 = 强度：0 = 完全原版；0~1 = 逐渐对齐风向；
-                大于 1 = 顺风倒伏/拉伸继续增强（材质会被明显拉长）。
-   三个默认值都是 0.0 —— 此时本模块完全退出，摆动与未修改的原版逐位一致。
-
-   BBS 光影曲线的硬性约束（改这个文件时必须遵守，否则曲线会失效）：
-     1. 选项必须写成带小数点的浮点，例如 0.0 / 1.0。
-     2. 选项名只能出现在普通代码里，绝不能出现在 #if / #elif / #define
-        的表达式里（包括 #define 行尾的注释）—— BBS 会跳过这些选项。
-     3. 不要用 const 修饰由这些选项初始化的变量。
-   ========================================================================== */
+/* WindControl — 极坐标可编辑全局风向（Complementary 公共包版 v41） */
 
 #ifndef INCLUDE_WIND_CONTROL
 #define INCLUDE_WIND_CONTROL
 
-// ---- 手感常数（不是选项，改这里即可调整表现） ----
-#define WIND_CROSS_SCALE 0.35   // 侧风分量保留比例：越小，草越只顺着风来回摆
-#define WIND_DIP 0.10           // 被压弯时草尖 / 叶尖的下沉比例（相对水平摆动量）
-#define WIND_LEAN_FOLIAGE 5.0   // 草/花的顺风倒伏量，每单位向量长度（wave 单位）
-#define WIND_LEAN_LEAVES 4.0    // 树叶的顺风倒伏量，每单位向量长度
-#define WIND_LIFT_SCALE 0.6     // 每单位 Y 分量的垂直位移（wave 单位）
-#define WIND_LIFT_MAX 8.0       // 垂直位移硬上限，防止极端值把草甩飞
+#define WIND_CROSS_SCALE 0.35
+#define WIND_DIP 0.10
+#define WIND_LEAN_FOLIAGE 5.0
+#define WIND_LEAN_LEAVES 4.0
+#define WIND_LIFT_SCALE 0.6
+#define WIND_LIFT_MAX 8.0
 
-/* 风箱（rg1..rg4）定义在 grasswave.glsl，而 include 顺序是 windControl → grasswave，
-   所以这里只能放原型：GrassWaveWind(raw, pos) = 被替换风箱接管之后的原始风向量。 */
-vec3 GrassWaveWind(vec3 raw, vec3 pos);
+vec3 GrassWaveWind(vec3 raw);
 
 vec3 GetWindRaw() {
-    return vec3(WIND_DIR_X, WIND_DIR_Y, WIND_DIR_Z);
+    if (abs(WIND_STRENGTH) < 1e-5) return vec3(0.0);
+
+    float yr = radians(WIND_YAW);
+    float pr = radians(WIND_PITCH);
+    float cp = cos(pr);
+
+    return vec3(-sin(yr) * cp, sin(pr), cos(yr) * cp) * WIND_STRENGTH;
 }
 
-/* 指定位置的原始风向。没有替换风箱时与 GetWindRaw() 完全一致。 */
-vec3 GetWindRawAt(vec3 pos) {
-    return GrassWaveWind(GetWindRaw(), pos);
+vec3 GetWindRawAt() {
+    return GrassWaveWind(GetWindRaw());
 }
 
-// 风向解算，返回 vec4(hdir.x, hdir.z, 长度, 水平占比)：
-//   hdir   水平单位方向（水平分量为 0 时返回 (0,0)）
-//   长度   三维向量长度，0 表示没有风；大于 1 时代表更强的拉伸
-//   水平占比 该风里水平方向的占比（0 = 纯垂直气流）
 vec4 WindVectorOf(vec3 raw) {
     float len = length(raw);
 
@@ -72,40 +51,34 @@ vec4 GetWindVector() {
     return WindVectorOf(GetWindRaw());
 }
 
-vec4 GetWindVectorAt(vec3 pos) {
-    return WindVectorOf(GetWindRawAt(pos));
+vec4 GetWindVectorAt() {
+    return WindVectorOf(GetWindRawAt());
 }
 
-// 把摆动向量按风向重构：
-//   wave        原始摆动向量（xz 水平往复，y 垂直分量）
-//   leanAmount  基础顺风倒伏量，实际倒伏量 = leanAmount * 向量长度（长度越大越"拉伸"）
-//   pos         顶点绝对世界坐标 —— 风箱按位置判定，必须逐顶点传，不能用常量
-vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 pos) {
-    vec4 w = GetWindVectorAt(pos);
+vec3 ApplyWindToWave(vec3 wave, float leanAmount) {
+    vec3 raw = GetWindRawAt();
+    vec4 w = WindVectorOf(raw);
 
-    if (w.z <= 0.0) return wave;         // 无风：原样返回，保证与原版一致
+    if (w.z <= 0.0) return wave;
 
-    float len = w.z;                     // 向量长度 = 强度
-    float hFrac = w.w;                   // 水平占比
-    float blend = min(len, 1.0);          // 对齐权重：超过 1 后饱和
+    float len = w.z;
+    float hFrac = w.w;
+    float blend = min(len, 1.0);
 
     if (hFrac > 1e-4) {
-        vec2 D = w.xy;                   // 顺风方向
-        vec2 P = vec2(-D.y, D.x);        // 侧风方向
+        vec2 D = w.xy;
+        vec2 P = vec2(-D.y, D.x);
 
-        float along = dot(wave.xz, D);   // 顺风分量：完整保留
-        float cross = dot(wave.xz, P);   // 侧风分量：按比例收窄
+        float along = dot(wave.xz, D);
+        float cross = dot(wave.xz, P);
 
-        // 稳定倒伏量随长度线性增长 —— 这就是"拉伸"的来源
         vec2 dir = D * (along + leanAmount * len) + P * (cross * WIND_CROSS_SCALE);
 
         wave.xz = mix(wave.xz, dir, blend * hFrac);
     }
 
-    // 垂直：压弯下沉 + 上升 / 下压气流（Y 分量单独生效，纯上升气流时也有效果）
-    // ★ lift 必须读 GetWindRawAt(pos).y：GetWindVector 返回的 w 里没有 Y 的正负号
     float dip = -length(wave.xz) * WIND_DIP * blend;
-    float lift = clamp(GetWindRawAt(pos).y * WIND_LIFT_SCALE, -WIND_LIFT_MAX, WIND_LIFT_MAX);
+    float lift = clamp(raw.y * WIND_LIFT_SCALE, -WIND_LIFT_MAX, WIND_LIFT_MAX);
 
     wave.y += dip + lift;
 
@@ -119,41 +92,6 @@ vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 pos) {
 <<<
 #ifndef INCLUDE_GRASSWAVE_C
 #define INCLUDE_GRASSWAVE_C
-
-/* 风箱竖直采样的基准：植物根部所在方块的 Y（由 wavingBlocks.glsl 的 DoWave() 每帧写入）。
-   ★ 为什么不做成参数：`playerPos.xyz += wave * waveMult;` 那个 swap 会同时命中
-     DoWave_Foliage 与 DoWave_Leaves（两行一模一样），只给一个加参数会编译不过。 */
-float gwPlantBaseY;
-
-/* ============================================================================
-   GrassWave 风球 + 风箱（Complementary 公共包版）
-   ----------------------------------------------------------------------------
-   风球：重物落地那一下 —— 空心球壳，只有靠近球面的一层壳会干涉植被；
-         球心处强度 0（不会"中心乱甩"），球面最强，球外 0。
-   风箱（v34）：一块方盒 / 椭球，风箱内按固定方向 D 吹风。
-     · 叠加模式：只往推力上加 D × prof，不动全局风向；
-     · 替换模式：按占空 occ 接管全局风向向量（mix），并保留一份退化推力；
-     · regionCount = 0 时所有风箱函数第一句就返回 0 → 画面与 v33 逐位一致。
-
-   注入点与 test 包一致（重构 wave 向量，不往顶点上硬加位移）：
-       test：wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE);
-       这里：wave = GrassWaveApply(wave, 位置, 0.5);   // 0.5 = 5.0 × 后面那句 wave *= 0.1
-
-   uniform 协议（Java 侧 WaveRegistry / RegionRegistry 同名推送，不能改名）：
-       waveCount                       有效风球数
-       wave{i}X / wave{i}Y / wave{i}Z  球心（相机相对坐标）
-       wave{i}R                        球面半径
-       wave{i}S                        强度（负 = 向内吸）
-       wave{i}E                        壳体锐度（衰减指数）
-       wave{i}T                        壳层厚度（相对半径，表单里的 shell，<=0 用 GW_SHELL）
-       wave{i}Spd                      波前速度（格/秒），决定尾迹宽度
-       regionCount                     有效风箱数（<= 4）
-       rg{i}X / rg{i}Y / rg{i}Z        风箱中心（相机相对坐标）
-       rg{i}HX / rg{i}HY / rg{i}HZ     三个半长（格）；0 = 空槽位
-       rg{i}DX / rg{i}DY / rg{i}DZ     风向量（长度 = 强度）
-       rg{i}E / rg{i}T / rg{i}S        锐度 falloff / 软边 shell / 扩散 spread
-       rg{i}M                          bit0 方状、bit1 填充、bit2 替换
-   ========================================================================== */
 
 uniform float waveCount;
 uniform float wave1X; uniform float wave1Y; uniform float wave1Z; uniform float wave1R; uniform float wave1S; uniform float wave1E; uniform float wave1T; uniform float wave1Spd;
@@ -171,25 +109,15 @@ uniform float rg2X; uniform float rg2Y; uniform float rg2Z; uniform float rg2HX;
 uniform float rg3X; uniform float rg3Y; uniform float rg3Z; uniform float rg3HX; uniform float rg3HY; uniform float rg3HZ; uniform float rg3DX; uniform float rg3DY; uniform float rg3DZ; uniform float rg3E; uniform float rg3T; uniform float rg3S; uniform float rg3QX; uniform float rg3QY; uniform float rg3QZ; uniform float rg3QW; uniform float rg3M;
 uniform float rg4X; uniform float rg4Y; uniform float rg4Z; uniform float rg4HX; uniform float rg4HY; uniform float rg4HZ; uniform float rg4DX; uniform float rg4DY; uniform float rg4DZ; uniform float rg4E; uniform float rg4T; uniform float rg4S; uniform float rg4QX; uniform float rg4QY; uniform float rg4QZ; uniform float rg4QW; uniform float rg4M;
 
-#define GW_SHELL    0.30   // 壳层厚度的**编译期兜底值**（真正生效的是每个球自己的 wave{i}T = 表单 shell 参数）
-#define GW_TAU      0.35   // 回落时间常数 τ（秒）：从峰值掉到 5% 约用 0.72τ（先快后慢）
-#define GW_TAIL_MAX 1.00   // e 折宽度上限（×R）；<=1 保证球心处 band 严格为 0（真·空心）
-#define GW_DIP      0.10   // 被压弯时草尖下沉比例（与 test 的 WIND_DIP 一致）
-#define GW_PUSH_CAP 1.60   // **风球**推力的软上限（格）：小值近似线性，超过才慢慢压平（不是硬平台）
-#define GW_REGION_LEAN 0.50 // 风箱水平倒伏（格 / 每单位 |dir|）= 全局 WIND_LEAN_FOLIAGE(5.0) × 0.1
-                            // ★ 风箱**不走**软膝：dir 填多长就倒多少，和全局风同一个口径
-/* 强度换算：strength = 1 的球面推力 ≈ 0.38 格 ≈ 全局风向量长度 0.76，
-   所以替换模式的风箱向量长度取 0.76 × |D| —— 同一个 strength 数字在球 / 叠加 / 替换三处手感一致。 */
+#define GW_SHELL    0.30
+#define GW_TAU      0.35
+#define GW_TAIL_MAX 1.00
+#define GW_DIP      0.10
+#define GW_PUSH_CAP 1.60
+#define GW_REGION_LEAN 0.50
 #define GW_REGION_WIND_SCALE 0.76
-/* 风箱数量上限：必须与 Java 端 RegionRegistry.MAX_REGIONS / RegionForm 上限一致。
-   下面 GrassWaveRegionAccum 里按它展开 4 组（编译期常量，多余分支会被折叠掉）。 */
 #define GW_REGION_COUNT 4
 
-/* 单个风球的力（3D 径向）。
-   剖面 = 一个"前陡后缓"的环：dd = dist/r - 1；外侧 rise 宽度 shell，内侧 fall 宽度 L
-   （L = 波前在 τ 秒内走过的距离，所以衰减时间恒为 τ）。
-   L = clamp(spd * GW_TAU / r, shell, GW_TAIL_MAX)，spd = 波前速度（标量，Java 侧按帧差 + EMA）。
-   全程都是位置的连续函数：没有"事件"、没有阈值、没有逐 tick 阶跃。 */
 vec3 GrassWaveOne(vec3 p, vec3 c, float r, float s, float e, float t, float spd) {
     if (r <= 0.001 || abs(s) < 1e-6) return vec3(0.0);
 
@@ -201,9 +129,6 @@ vec3 GrassWaveOne(vec3 p, vec3 c, float r, float s, float e, float t, float spd)
     float shell = (t > 0.001) ? t : GW_SHELL;
     float dd    = dist / max(r, 1e-4) - 1.0;
 
-    /* ★ 形状：指数 × 紧凑窗
-         纯指数 exp(-3|dd|/L) 尾巴无限长（远处草回不到原样）、球内部还留着残余；
-         乘上 max(0, 1-u²) 之后 |dd| >= L 处**严格为 0**，u<1 之内仍是"先快后慢"。 */
     float L = clamp(spd * GW_TAU / max(r, 1e-4), shell, GW_TAIL_MAX);
 
     float u    = abs(dd) / L;
@@ -211,13 +136,11 @@ vec3 GrassWaveOne(vec3 p, vec3 c, float r, float s, float e, float t, float spd)
 
     if (band <= 0.0) return vec3(0.0);
 
-    /* e 控制环的锐度：越大，只有贴近球面的一层受力 */
     float infl = pow(band, max(e, 0.5));
 
     return (d / dist) * (s * infl);
 }
 
-/* 所有风球的合力（矢量和：重叠时相加） */
 vec3 GrassWaveForce(vec3 p) {
     vec3 f = vec3(0.0);
 
@@ -235,20 +158,6 @@ vec3 GrassWaveForce(vec3 p) {
     return f;
 }
 
-/* ── 风箱 ──────────────────────────────────────────────────────────────────
-   归一化有符号距离 dd（内部 <0、边界 0、外部 >0）：
-       方状：max(|qx|,|qy|,|qz|) - 1        球状：length(q) - 1        q = (p - c) / H
-   剖面与风球同一条曲线（band = exp(-3u)·max(0,1-u²)），差别只在 W：
-       W = max(shell, 1e-3) + max(k, 0)     k = spread / min(H)（"格" → dd 的换算基准）
-   所以 spread > 0 往外扩、spread < 0 只弱化边界内侧。 */
-
-/* 风箱的采样点：水平逐顶点，竖直用**植物根部**的 Y（整株一个推力）。
-   ★ 为什么不能用顶点 Y：两格高植物的上段顶点比下段高 1 格 → prof 更小，再乘 1.0→2.0 的
-     直线倍率，就变成"下半身倒、上半身直立"（箱子越扁越明显，箱 Y 半长 1.0 时上段只剩 0~2%）。
-   ★ 为什么不能用方块中心：接缝处下段顶边与上段底边是两枚重合顶点，各自取自己方块的中心
-     → prof 不同 → 草从中间裂开。整株用同一个「根部 Y」才既连续又均匀。
-   ★ baseY = 植物根部所在方块的 Y（上段方块的 floor 减 1 得到）。
-   ★ worldPos 必须是绝对世界坐标；相机相对转换在这里做，避免远处 float 精度丢失。 */
 vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {
     vec3 p = worldPos - cameraPosition;
 
@@ -257,24 +166,22 @@ vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {
     return p;
 }
 
-/* 单个风箱的贡献。p = 相机相对坐标；m 的 bit0 = 方状、bit1 = 填充、bit2 = 替换。
-   空槽位第一句就返回：HX 是归一化基准，为 0 会除零。
-   rot = 箱子局部的旋转（世界 ← 局部）：form / actor 转了，箱子就跟着转。 */
 void GrassWaveRegionAdd(vec3 p, vec3 c, vec3 h, vec3 dv, vec4 rot,
                         float e, float t, float s, float m,
                         inout vec3 fadd, inout vec3 vrep, inout float occAdd, inout float occRep,
                         inout float profSum) {
     if (h.x <= 0.001) return;
 
-    float box     = mod(m, 2.0);                 // bit0 方状
-    float fill    = mod(floor(m * 0.5), 2.0);    // bit1 填充
-    float replace = mod(floor(m * 0.25), 2.0);   // bit2 替换
+    float box     = mod(m, 2.0);
+    float fill    = mod(floor(m * 0.5), 2.0);
+    float replace = mod(floor(m * 0.25), 2.0);
 
-    /* ★ 世界 → 局部：用 conj(rot) 旋转 (p - c)，再按各轴半长归一化。
-       不这样做的话箱子永远是轴对齐的，转 form 时线框转了、受力区不动。 */
     vec3 d = p - c;
-    vec3 iq = -rot.xyz;
-    vec3 l = d + 2.0 * cross(iq, cross(iq, d) + rot.w * d);
+    vec3 l = d;
+    if (rot.w < 0.99999) {
+        vec3 iq = -rot.xyz;
+        l = d + 2.0 * cross(iq, cross(iq, d) + rot.w * d);
+    }
     vec3 q = l / h;
     float ddRaw = (box > 0.5)
         ? (max(max(abs(q.x), abs(q.y)), abs(q.z)) - 1.0)
@@ -285,35 +192,29 @@ void GrassWaveRegionAdd(vec3 p, vec3 c, vec3 h, vec3 dv, vec4 rot,
     float k       = s / max(halfRef, 1e-3);
     float W       = T + max(k, 0.0);
 
-    /* 填充：内部 dd 钳到 0 → band = 1 → prof = 1（满风）；壳：不钳，只有边界一圈。
-       ★ 钳到 **0**（不是钳到负数）：钳成负数时内部 u = |dd|/W 会一路涨到 >1、band 归零，
-         整块风箱只剩边界薄薄一层 —— 那正是"壳"的行为，不是"填充"。 */
     float dd   = (fill > 0.5) ? max(ddRaw, 0.0) : ddRaw;
     float u    = abs(dd) / W;
     float band = exp(-3.0 * u) * max(0.0, 1.0 - u * u);
 
-    /* spread < 0：边界内侧按 -ddRaw 抬起，越往中心越接近满风（-HX 时就是"中心强、边界 0"） */
-    float maskIn = (k < 0.0) ? smoothstep(0.0, min(1.0, -k), clamp(-ddRaw, 0.0, 1.0)) : 1.0;
+    float maskIn = 1.0;
+    if (fill > 0.5 && k < 0.0) {
+        maskIn = (ddRaw < 0.0) ? smoothstep(0.0, min(1.0, -k), clamp(-ddRaw, 0.0, 1.0)) : 0.0;
+    }
     float prof = pow(band, max(e, 0.5)) * maskIn;
 
-    /* 占空只认 ddRaw：填充与 maskIn 都不影响它，替换模式靠它决定接管比例 */
-    float occ = 1.0 - smoothstep(0.0, T, ddRaw);
+    float occ = (fill > 0.5) ? ((1.0 - smoothstep(0.0, W, ddRaw)) * maskIn) : prof;
 
-    /* 推力不分模式：叠加 / 替换都给 dv × prof —— 开关只决定"要不要接管全局风向"，
-       否则一开替换推力就没了，两种状态的手感会差一个量级。 */
     fadd += dv * prof;
-    profSum += prof;        // 覆盖率：0 = 不在箱内，1 = 满力（多个箱相加，调用方 clamp）
+    profSum += prof;
 
     if (replace > 0.5) {
         occRep += occ;
-        vrep += dv * GW_REGION_WIND_SCALE * occ;   // 替换向量是**和**，不取平均、不加 clamp
+        vrep += dv * GW_REGION_WIND_SCALE * occ;
     } else {
         occAdd += occ;
     }
 }
 
-/* 4 个风箱累加：fadd = 所有风箱的推力之和，vrep = 替换风向量，takeOver = 接管比例。
-   regionCount < 0.5 时三者全为 0 —— 调用方因此逐位不变。 */
 void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOver, out float profSum) {
     fadd = vec3(0.0);
     vrep = vec3(0.0);
@@ -330,57 +231,69 @@ void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOv
     if (GW_REGION_COUNT > 2 && rg3HX > 0.001) GrassWaveRegionAdd(p, vec3(rg3X, rg3Y, rg3Z), vec3(rg3HX, rg3HY, rg3HZ), vec3(rg3DX, rg3DY, rg3DZ), vec4(rg3QX, rg3QY, rg3QZ, rg3QW), rg3E, rg3T, rg3S, rg3M, fadd, vrep, occAdd, occRep, profSum);
     if (GW_REGION_COUNT > 3 && rg4HX > 0.001) GrassWaveRegionAdd(p, vec3(rg4X, rg4Y, rg4Z), vec3(rg4HX, rg4HY, rg4HZ), vec3(rg4DX, rg4DY, rg4DZ), vec4(rg4QX, rg4QY, rg4QZ, rg4QW), rg4E, rg4T, rg4S, rg4M, fadd, vrep, occAdd, occRep, profSum);
 
-    /* 替换区被叠加区压住 → takeOver = 0，替换区退化成叠加，两股推力都留着 */
     takeOver = clamp(occRep, 0.0, 1.0) * (1.0 - clamp(occAdd, 0.0, 1.0));
 }
 
-/* 替换模式：**只换方向、不改力度**。
-   ★ 保留 raw 原来的长度，只把方向换成箱子里的 D —— 这样开关前后草的倾斜量完全一样
-     （推力两边本来就一样），开关只改"顺风往哪边倒"；全局风为 0 时没有长度可保留，
-     自然什么都不发生。若改成 mix(raw, D*0.76, takeOver) 就会凭空多加一股风，
-     而且它不走 GrassWaveApply 的软膝，和叠加模式的幅度永远对不上。 */
-vec3 GrassWaveWind(vec3 raw, vec3 pos) {
-    vec3 fadd;
-    vec3 vrep;
-    float takeOver;
-    float profSum;
+vec3  gwRgFadd     = vec3(0.0);
+vec3  gwRgVrep     = vec3(0.0);
+float gwRgTakeOver = 0.0;
+float gwRgProfSum  = 0.0;
 
+void GrassWavePrepareRegion(vec3 worldPos, float baseY) {
+    if (regionCount < 0.5) {
+        gwRgFadd = vec3(0.0);
+        gwRgVrep = vec3(0.0);
+        gwRgTakeOver = 0.0;
+        gwRgProfSum = 0.0;
+        return;
+    }
+
+    GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, baseY), gwRgFadd, gwRgVrep, gwRgTakeOver, gwRgProfSum);
+}
+
+/* 替换模式：水平 XZ 平面角度球面插值（SLERP），180° 反向绕弧过渡不经过零点死区 */
+vec3 GrassWaveWind(vec3 raw) {
     float len = length(raw);
 
-    if (len < 1e-5) return raw;
+    if (len < 1e-5 || gwRgTakeOver <= 1e-5) return raw;
 
-    GrassWaveRegionAccum(pos - cameraPosition, fadd, vrep, takeOver, profSum);
-
-    float vlen = length(vrep);
+    float vlen = length(gwRgVrep);
 
     if (vlen < 1e-5) return raw;
 
-    return mix(raw, (vrep / vlen) * len, takeOver);
+    float t = gwRgTakeOver * min(vlen, 1.0);
+    vec3 target = (gwRgVrep / vlen) * len;
+
+    vec2 hRaw = raw.xz;
+    vec2 hTgt = target.xz;
+    float rLen = length(hRaw);
+    float tLen = length(hTgt);
+
+    if (rLen > 1e-4 && tLen > 1e-4) {
+        vec2 a = hRaw / rLen;
+        vec2 b = hTgt / tLen;
+        float d = clamp(dot(a, b), -1.0, 1.0);
+        float crossZ = a.x * b.y - a.y * b.x;
+        float ang = acos(d);
+        float dirSign = (abs(crossZ) < 1e-4) ? 1.0 : sign(crossZ);
+        float rotAng = dirSign * ang * t;
+        float cs = cos(rotAng);
+        float sn = sin(rotAng);
+        vec2 hDir = vec2(a.x * cs - a.y * sn, a.x * sn + a.y * cs);
+        float hMag = mix(rLen, tLen, t);
+
+        return vec3(hDir.x * hMag, mix(raw.y, target.y, t), hDir.y * hMag);
+    }
+
+    return mix(raw, target, t);
 }
 
-/* 把（已经被全局风向处理过的）wave 按"球 + 风箱"的贡献重构。
-   ★ 三条原则（v37）：
-   ① 球与箱**各自算、再相加**：以前先 (球 + 箱) 求和再按合力归一化，两者方向相反时
-      会互相抵消成 0；现在互不干扰。
-   ② 球 = 纯加法 + 软膝（与 v33 逐位一致，球的手感不动）；hl 恒取水平量，不会因为
-      "场景里多了一个风箱"就把已有风球的力度改掉。
-   ③ 箱 = 与全局风**同一套**梳理式：沿 dir 的投影原样保留（振荡不丢 → 推力消失不会"啪"地
-      弹回），侧向压到 WIND_CROSS_SCALE，倒伏量 = GW_REGION_LEAN × |dir|（和全局 5.0×0.1 同档，
-      **不走软膝**）。盒内 prof 恒为 1 → 满力，**绝不做内部衰减**；盒外 profSum = 0 → 原样返回。
-   worldPos 必须是绝对世界坐标；相机相对转换在这里做（避免远处 float 精度丢失）。
-   lean 与 test 的 WIND_LEAN_* 同一个量纲（乘过 0.1 之后 = 格）。 */
 vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {
+    if (waveCount < 0.5 && regionCount < 0.5) return wave;
+
     vec3 p = worldPos - cameraPosition;
-    vec3 fSp = GrassWaveForce(p);        // 球：逐顶点（球面梯度就是它的形状）
+    vec3 fSp = GrassWaveForce(p);
 
-    vec3 fRg;
-    vec3 vrep;
-    float takeOver;
-    float profSum;
-
-    GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, gwPlantBaseY), fRg, vrep, takeOver, profSum);
-
-    /* ① 球：纯加法 + 软膝（无平台） */
     vec3 pushSp = vec3(0.0);
     float hlSp = length(fSp.xz);
 
@@ -391,26 +304,23 @@ vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {
         pushSp = (fSp / hlSp) * amp;
     }
 
-    /* ② 箱：线性幅度（dir = 1 → 0.5 格，与全局同档）+ 梳理式方向 */
-    float cover = clamp(profSum, 0.0, 1.0);
-    float hRg   = length(fRg.xz);
+    float hRg = length(gwRgFadd.xz);
+    float cover = clamp(gwRgProfSum, 0.0, 1.0) * min(hRg, 1.0);
 
     if (cover > 0.0 && hRg > 1e-5) {
-        vec2 D = fRg.xz / hRg;
+        vec2 D = gwRgFadd.xz / hRg;
         vec2 P = vec2(-D.y, D.x);
 
         float along = dot(wave.xz, D);
         float cross = dot(wave.xz, P);
-        vec2 combed = D * (along + GW_REGION_LEAN * hRg) + P * (cross * WIND_CROSS_SCALE);
+        vec2 combed = D * along + P * (cross * WIND_CROSS_SCALE);
 
         wave.xz = mix(wave.xz, combed, cover);
     }
 
-    wave.xz += pushSp.xz;
-
-    /* ③ 竖直：箱的 Y 分量照旧抬 / 压草尖（0.5 × dirY × prof）；下沉按实际加进去的水平量 */
-    wave.y += fRg.y * GW_REGION_LEAN;
-    wave.y -= (GW_REGION_LEAN * hRg + length(pushSp.xz)) * GW_DIP;
+    wave.xz += gwRgFadd.xz * GW_REGION_LEAN + pushSp.xz;
+    wave.y  += gwRgFadd.y * GW_REGION_LEAN;
+    wave.y  -= (GW_REGION_LEAN * hRg + length(pushSp.xz)) * GW_DIP;
 
     return wave;
 }
@@ -427,10 +337,10 @@ vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {
 <<<
     #define WAVING_I_RAIN_MULT 100 //[25 50 75 100 125 150 175 200]
 
-    // GrassWave：全局风向（BBS 光影曲线可调）。三个都 0.0 时完全等于原包。
-    #define WIND_DIR_X 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
-    #define WIND_DIR_Y 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
-    #define WIND_DIR_Z 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
+    // GrassWave：全局风向（极坐标，BBS 光影曲线可调）。WIND_STRENGTH = 0.0 时完全等于原包。
+    #define WIND_YAW 0.0 //[-360.0 -358.0 -356.0 -354.0 -352.0 -350.0 -348.0 -346.0 -344.0 -342.0 -340.0 -338.0 -336.0 -334.0 -332.0 -330.0 -328.0 -326.0 -324.0 -322.0 -320.0 -318.0 -316.0 -314.0 -312.0 -310.0 -308.0 -306.0 -304.0 -302.0 -300.0 -298.0 -296.0 -294.0 -292.0 -290.0 -288.0 -286.0 -284.0 -282.0 -280.0 -278.0 -276.0 -274.0 -272.0 -270.0 -268.0 -266.0 -264.0 -262.0 -260.0 -258.0 -256.0 -254.0 -252.0 -250.0 -248.0 -246.0 -244.0 -242.0 -240.0 -238.0 -236.0 -234.0 -232.0 -230.0 -228.0 -226.0 -224.0 -222.0 -220.0 -218.0 -216.0 -214.0 -212.0 -210.0 -208.0 -206.0 -204.0 -202.0 -200.0 -198.0 -196.0 -194.0 -192.0 -190.0 -188.0 -186.0 -184.0 -182.0 -180.0 -178.0 -176.0 -174.0 -172.0 -170.0 -168.0 -166.0 -164.0 -162.0 -160.0 -158.0 -156.0 -154.0 -152.0 -150.0 -148.0 -146.0 -144.0 -142.0 -140.0 -138.0 -136.0 -134.0 -132.0 -130.0 -128.0 -126.0 -124.0 -122.0 -120.0 -118.0 -116.0 -114.0 -112.0 -110.0 -108.0 -106.0 -104.0 -102.0 -100.0 -98.0 -96.0 -94.0 -92.0 -90.0 -88.0 -86.0 -84.0 -82.0 -80.0 -78.0 -76.0 -74.0 -72.0 -70.0 -68.0 -66.0 -64.0 -62.0 -60.0 -58.0 -56.0 -54.0 -52.0 -50.0 -48.0 -46.0 -44.0 -42.0 -40.0 -38.0 -36.0 -34.0 -32.0 -30.0 -28.0 -26.0 -24.0 -22.0 -20.0 -18.0 -16.0 -14.0 -12.0 -10.0 -8.0 -6.0 -4.0 -2.0 0.0 2.0 4.0 6.0 8.0 10.0 12.0 14.0 16.0 18.0 20.0 22.0 24.0 26.0 28.0 30.0 32.0 34.0 36.0 38.0 40.0 42.0 44.0 46.0 48.0 50.0 52.0 54.0 56.0 58.0 60.0 62.0 64.0 66.0 68.0 70.0 72.0 74.0 76.0 78.0 80.0 82.0 84.0 86.0 88.0 90.0 92.0 94.0 96.0 98.0 100.0 102.0 104.0 106.0 108.0 110.0 112.0 114.0 116.0 118.0 120.0 122.0 124.0 126.0 128.0 130.0 132.0 134.0 136.0 138.0 140.0 142.0 144.0 146.0 148.0 150.0 152.0 154.0 156.0 158.0 160.0 162.0 164.0 166.0 168.0 170.0 172.0 174.0 176.0 178.0 180.0 182.0 184.0 186.0 188.0 190.0 192.0 194.0 196.0 198.0 200.0 202.0 204.0 206.0 208.0 210.0 212.0 214.0 216.0 218.0 220.0 222.0 224.0 226.0 228.0 230.0 232.0 234.0 236.0 238.0 240.0 242.0 244.0 246.0 248.0 250.0 252.0 254.0 256.0 258.0 260.0 262.0 264.0 266.0 268.0 270.0 272.0 274.0 276.0 278.0 280.0 282.0 284.0 286.0 288.0 290.0 292.0 294.0 296.0 298.0 300.0 302.0 304.0 306.0 308.0 310.0 312.0 314.0 316.0 318.0 320.0 322.0 324.0 326.0 328.0 330.0 332.0 334.0 336.0 338.0 340.0 342.0 344.0 346.0 348.0 350.0 352.0 354.0 356.0 358.0 360.0]
+    #define WIND_PITCH 0.0 //[-90.0 -89.0 -88.0 -87.0 -86.0 -85.0 -84.0 -83.0 -82.0 -81.0 -80.0 -79.0 -78.0 -77.0 -76.0 -75.0 -74.0 -73.0 -72.0 -71.0 -70.0 -69.0 -68.0 -67.0 -66.0 -65.0 -64.0 -63.0 -62.0 -61.0 -60.0 -59.0 -58.0 -57.0 -56.0 -55.0 -54.0 -53.0 -52.0 -51.0 -50.0 -49.0 -48.0 -47.0 -46.0 -45.0 -44.0 -43.0 -42.0 -41.0 -40.0 -39.0 -38.0 -37.0 -36.0 -35.0 -34.0 -33.0 -32.0 -31.0 -30.0 -29.0 -28.0 -27.0 -26.0 -25.0 -24.0 -23.0 -22.0 -21.0 -20.0 -19.0 -18.0 -17.0 -16.0 -15.0 -14.0 -13.0 -12.0 -11.0 -10.0 -9.0 -8.0 -7.0 -6.0 -5.0 -4.0 -3.0 -2.0 -1.0 0.0 1.0 2.0 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 11.0 12.0 13.0 14.0 15.0 16.0 17.0 18.0 19.0 20.0 21.0 22.0 23.0 24.0 25.0 26.0 27.0 28.0 29.0 30.0 31.0 32.0 33.0 34.0 35.0 36.0 37.0 38.0 39.0 40.0 41.0 42.0 43.0 44.0 45.0 46.0 47.0 48.0 49.0 50.0 51.0 52.0 53.0 54.0 55.0 56.0 57.0 58.0 59.0 60.0 61.0 62.0 63.0 64.0 65.0 66.0 67.0 68.0 69.0 70.0 71.0 72.0 73.0 74.0 75.0 76.0 77.0 78.0 79.0 80.0 81.0 82.0 83.0 84.0 85.0 86.0 87.0 88.0 89.0 90.0]
+    #define WIND_STRENGTH 0.0 //[-10.0 -9.9 -9.8 -9.7 -9.6 -9.5 -9.4 -9.3 -9.2 -9.1 -9.0 -8.9 -8.8 -8.7 -8.6 -8.5 -8.4 -8.3 -8.2 -8.1 -8.0 -7.9 -7.8 -7.7 -7.6 -7.5 -7.4 -7.3 -7.2 -7.1 -7.0 -6.9 -6.8 -6.7 -6.6 -6.5 -6.4 -6.3 -6.2 -6.1 -6.0 -5.9 -5.8 -5.7 -5.6 -5.5 -5.4 -5.3 -5.2 -5.1 -5.0 -4.9 -4.8 -4.7 -4.6 -4.5 -4.4 -4.3 -4.2 -4.1 -4.0 -3.9 -3.8 -3.7 -3.6 -3.5 -3.4 -3.3 -3.2 -3.1 -3.0 -2.9 -2.8 -2.7 -2.6 -2.5 -2.4 -2.3 -2.2 -2.1 -2.0 -1.9 -1.8 -1.7 -1.6 -1.5 -1.4 -1.3 -1.2 -1.1 -1.0 -0.9 -0.8 -0.7 -0.6 -0.5 -0.4 -0.3 -0.2 -0.1 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 1.6 1.7 1.8 1.9 2.0 2.1 2.2 2.3 2.4 2.5 2.6 2.7 2.8 2.9 3.0 3.1 3.2 3.3 3.4 3.5 3.6 3.7 3.8 3.9 4.0 4.1 4.2 4.3 4.4 4.5 4.6 4.7 4.8 4.9 5.0 5.1 5.2 5.3 5.4 5.5 5.6 5.7 5.8 5.9 6.0 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 6.9 7.0 7.1 7.2 7.3 7.4 7.5 7.6 7.7 7.8 7.9 8.0 8.1 8.2 8.3 8.4 8.5 8.6 8.7 8.8 8.9 9.0 9.1 9.2 9.3 9.4 9.5 9.6 9.7 9.8 9.9 10.0]
 >>>
 
 @swap shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -442,12 +352,7 @@ void DoWave(inout vec3 playerPos, int mat) {
 void DoWave(inout vec3 playerPos, int mat) {
     vec3 worldPos = playerPos.xyz + cameraPosition.xyz;
 
-    /* 风箱竖直采样用的「植物根部」Y。
-       ★ 必须是 floor(y - 0.5)，不能用 floor(y)：接缝那一层有**两枚重合顶点**
-         （下段顶边 / 上段底边），floor(y) 会让下段算 n+1、上段算 n，差 1 格 → 中间裂开。
-         floor(y - 0.5)：下段顶边与上段底边都得到 n，接缝天然连续。
-       ★ 也不用再区分"上段方块的 mat"——两段算出来本来就是一个值。 */
-    gwPlantBaseY = floor(worldPos.y - 0.5);
+    GrassWavePrepareRegion(worldPos, floor(worldPos.y - 0.5));
 >>>
 
 @swap shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -458,9 +363,6 @@ vec3 GetRawWave(in vec3 pos, float wind) {
 #include "/lib/misc/windControl.glsl"
 #include "/lib/misc/grasswave.glsl"
 
-// 二格高植被【上段】顶端相对底端的额外位移倍率：
-// 下段顶端位移是 1.0，上段底端 1.0、顶端 1.0 + 1.0 = 2.0 —— 位移沿高度严格线性，
-// 所以两格高的植物是"一条直线地倒"，不是两段各弯各的（0.6 会在接缝处留下折角）。
 #define FOLIAGE_UPPER_STRETCH 1.0
 
 vec3 GetRawWave(in vec3 pos, float wind) {
@@ -473,8 +375,7 @@ vec3 GetRawWave(in vec3 pos, float wind) {
 <<<
     wave.z = wave.z * 8.0 + wave.y * 4.0;
 
-    /* 全局风向曲线（WIND_DIR_* 全 0 时原样返回，与原版逐位一致） */
-    wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE, playerPos.xyz + cameraPosition.xyz);
+    wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE);
 >>>
 
 @swap shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -484,8 +385,7 @@ vec3 GetRawWave(in vec3 pos, float wind) {
 <<<
     wave *= 1.0 - inSnowy; // Leaves with snow on top look wrong
 
-    /* 全局风向曲线（树叶与草同一套，只是倒伏量略小） */
-    wave = ApplyWindToWave(wave, WIND_LEAN_LEAVES, playerPos.xyz + cameraPosition.xyz);
+    wave = ApplyWindToWave(wave, WIND_LEAN_LEAVES);
 >>>
 
 @swap-optional shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -495,9 +395,6 @@ vec3 GetRawWave(in vec3 pos, float wind) {
 >>>
 <<<
             else if (mat == 10021) { // Upper Layer Foliage
-                // 上段：底端 1.0，顶端 1.0 + FOLIAGE_UPPER_STRETCH。
-                // 用与下段相同的中线判定 step(v, mid)，不依赖 UV 的具体数值范围，
-                // 所以上段是被"拉弯"而不是整体平移（二格高草不再只平移）。
                 DoWave_Foliage(playerPos.xyz, worldPos, 1.0 + step(gl_MultiTexCoord0.t, mc_midTexCoord.t) * FOLIAGE_UPPER_STRETCH);
 >>>
 
@@ -506,8 +403,6 @@ vec3 GetRawWave(in vec3 pos, float wind) {
     playerPos.xyz += wave * waveMult;
 >>>
 <<<
-    /* 风球：球内把风向替换成"从球心向外"，球外原样（全局风向曲线继续生效）。
-       0.5 = WIND_LEAN_FOLIAGE(5.0) × 上面那句 wave *= 0.1。 */
     wave = GrassWaveApply(wave, playerPos.xyz + cameraPosition.xyz, 0.5);
 
     playerPos.xyz += wave * waveMult;
@@ -518,7 +413,7 @@ vec3 GetRawWave(in vec3 pos, float wind) {
     sliders=
 >>>
 <<<
-    sliders=WIND_DIR_X WIND_DIR_Y WIND_DIR_Z 
+    sliders=WIND_YAW WIND_PITCH WIND_STRENGTH 
 >>>
 
 @swap shaders/lang/en_US.lang
@@ -526,11 +421,11 @@ vec3 GetRawWave(in vec3 pos, float wind) {
 option.WAVING_I_RAIN_MULT=§eWaving Rain Multiplier§r
 >>>
 <<<
-option.WIND_DIR_X=§bWind Direction X§r
-option.WIND_DIR_X.comment=Direction the wind blows TO along the world X axis (slider -10..10). The three WIND_DIR options form a vector; its length is the strength. 0 = vanilla.
-option.WIND_DIR_Y=§bWind Vertical§r
-option.WIND_DIR_Y.comment=Updraft / downdraft (slider -10..10). Positive lifts, negative presses down.
-option.WIND_DIR_Z=§bWind Direction Z§r
-option.WIND_DIR_Z.comment=Direction the wind blows TO along the world Z axis (slider -10..10).
+option.WIND_YAW=§bWind Yaw§r
+option.WIND_YAW.comment=Horizontal wind direction in degrees (-360..360, Minecraft yaw: 0=+Z South, 90=-X West, 180=-Z North, -90=+X East). Keyframe smoothly without passing through zero.
+option.WIND_PITCH=§bWind Pitch§r
+option.WIND_PITCH.comment=Vertical wind tilt in degrees (-90..90). Positive lifts foliage, negative presses down.
+option.WIND_STRENGTH=§bWind Strength§r
+option.WIND_STRENGTH.comment=Global wind strength (-10..10). 0.0 = vanilla; negative reverses direction.
 option.WAVING_I_RAIN_MULT=§eWaving Rain Multiplier§r
 >>>

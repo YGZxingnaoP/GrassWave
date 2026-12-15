@@ -23,16 +23,15 @@ import java.util.zip.ZipInputStream;
  * 光影补丁器。
  *
  * 设计原则：
- * - **不做任何正则/模糊匹配**：源包由玩家在设置页里自己选，补丁也由玩家自己选；
- * - 只做一件事：把选中的包复制成 "&lt;包名&gt;_GrassWave"，然后在副本上注入补丁；
- * - 从不修改源包；
- * - 任意一条规则未命中 → 删除整个副本（绝不留"看起来正常"的半成品）。
+ * - 不做正则/模糊匹配：源包由玩家在设置页手选，补丁也由玩家手选；
+ * - 把选中的包复制成 "<包名>_GrassWave"，再在副本上注入补丁，从不修改源包；
+ * - 任意一条规则未命中 → 删除整个副本（绝不留半成品）。
  */
 public final class Patcher {
     public static final String SUFFIX = "_GrassWave";
 
     /** 补丁内容版本：改动注入内容时 +1，.gw 里的 @version 必须与它一致。 */
-    public static final int VERSION = 40;
+    public static final int VERSION = 41;
 
     /** 内置补丁（玩家在设置页里选）。 */
     public static final String[] PATCHES = { "complementary.gw", "iterationrp.gw" };
@@ -73,7 +72,36 @@ public final class Patcher {
         return out;
     }
 
-    /** 已存在的副本对应的补丁版本；没有副本返回 0。 */
+    /** 扫描 shaderpacks 目录中所有版本号与当前 VERSION 不匹配的 *_GrassWave 副本。 */
+    public static List<String> listOutdatedCopies() {
+        List<String> out = new ArrayList<>();
+        Path dir = shaderpacksDir();
+
+        if (!Files.isDirectory(dir)) {
+            return out;
+        }
+
+        try (Stream<Path> stream = Files.list(dir)) {
+            for (Path p : stream.sorted(Comparator.comparing(q -> q.getFileName().toString())).collect(Collectors.toList())) {
+                String name = p.getFileName().toString();
+
+                if (!Files.isDirectory(p) || !name.endsWith(SUFFIX)) {
+                    continue;
+                }
+
+                int ver = readMarkerVersion(p);
+
+                if (ver != VERSION) {
+                    out.add(name + (ver > 0 ? " (v" + ver + ")" : " (无版本标记)"));
+                }
+            }
+        } catch (IOException ignored) {
+        }
+
+        return out;
+    }
+
+    /** 已存在的副本对应的补丁版本；没有副本返回 0，无标记或损坏返回 -1。 */
     public static int existingVersion(String sourceName) {
         if (sourceName == null || sourceName.isEmpty()) {
             return 0;
@@ -85,7 +113,11 @@ public final class Patcher {
             return 0;
         }
 
-        Path marker = copy.resolve(MARKER);
+        return readMarkerVersion(copy);
+    }
+
+    private static int readMarkerVersion(Path copyDir) {
+        Path marker = copyDir.resolve(MARKER);
 
         if (!Files.isRegularFile(marker)) {
             return -1;
@@ -94,7 +126,7 @@ public final class Patcher {
         try {
             String text = new String(Files.readAllBytes(marker), StandardCharsets.UTF_8);
 
-            for (String line : text.split("\r?\n")) {
+            for (String line : text.split("\\r?\\n")) {
                 int at = line.indexOf(" v");
 
                 if (at >= 0) {
@@ -102,7 +134,6 @@ public final class Patcher {
                 }
             }
         } catch (Exception ignored) {
-            /* 读不出来就当未知 */
         }
 
         return -1;
@@ -136,7 +167,6 @@ public final class Patcher {
         Path dst = copyPath(sourceName);
 
         try {
-            /* 先检查补丁本身能不能用（版本/语法），再动文件系统 */
             Patch patch = loadPatch(patchResource);
 
             if (patch.version != VERSION) {
@@ -182,7 +212,7 @@ public final class Patcher {
     }
 
     private static Path copyPath(String sourceName) {
-        String base = sourceName.endsWith(".zip") ? sourceName.substring(0, sourceName.length() - 4) : sourceName;
+        String base = sourceName.toLowerCase().endsWith(".zip") ? sourceName.substring(0, sourceName.length() - 4) : sourceName;
 
         if (!isSafeName(base)) {
             return null;
@@ -191,7 +221,6 @@ public final class Patcher {
         return shaderpacksDir().resolve(base + SUFFIX);
     }
 
-    /** 包名只允许出现在 shaderpacks 目录里的一层文件名，不允许带路径分隔符。 */
     private static boolean isSafeName(String name) {
         if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")) {
             return false;
@@ -224,15 +253,30 @@ public final class Patcher {
         }
     }
 
+    /** 解压光影 zip；若包内多套了一层唯一顶层目录（不含根级 shaders/），自动剥离，与校验脚本一致。 */
     private static void unzip(Path zipFile, Path dst) throws IOException {
+        String stripPrefix = detectSingleWrapperPrefix(zipFile);
+
         Files.createDirectories(dst);
 
         try (ZipInputStream zin = new ZipInputStream(Files.newInputStream(zipFile), StandardCharsets.UTF_8)) {
             ZipEntry entry;
 
             while ((entry = zin.getNextEntry()) != null) {
-                /* 有些包用反斜杠当分隔符 */
                 String name = entry.getName().replace('\\', '/');
+
+                if (!stripPrefix.isEmpty()) {
+                    if (!name.startsWith(stripPrefix)) {
+                        continue;
+                    }
+
+                    name = name.substring(stripPrefix.length());
+                }
+
+                if (name.isEmpty()) {
+                    continue;
+                }
+
                 Path out = dst.resolve(name).normalize();
 
                 if (!out.startsWith(dst)) {
@@ -247,6 +291,51 @@ public final class Patcher {
                 }
             }
         }
+    }
+
+    private static String detectSingleWrapperPrefix(Path zipFile) throws IOException {
+        String commonTop = null;
+        boolean hasShadersInsideTop = false;
+
+        try (ZipInputStream zin = new ZipInputStream(Files.newInputStream(zipFile), StandardCharsets.UTF_8)) {
+            ZipEntry entry;
+
+            while ((entry = zin.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+
+                while (name.startsWith("/")) {
+                    name = name.substring(1);
+                }
+
+                if (name.isEmpty() || name.startsWith("__MACOSX/")) {
+                    continue;
+                }
+
+                int slash = name.indexOf('/');
+
+                if (slash <= 0) {
+                    return "";
+                }
+
+                String top = name.substring(0, slash);
+
+                if (top.equalsIgnoreCase("shaders")) {
+                    return "";
+                }
+
+                if (commonTop == null) {
+                    commonTop = top;
+                } else if (!commonTop.equals(top)) {
+                    return "";
+                }
+
+                if (name.regionMatches(true, slash + 1, "shaders/", 0, 8)) {
+                    hasShadersInsideTop = true;
+                }
+            }
+        }
+
+        return (commonTop != null && hasShadersInsideTop) ? (commonTop + "/") : "";
     }
 
     private static void deleteRecursively(Path p) throws IOException {
@@ -265,9 +354,7 @@ public final class Patcher {
 
     private static final class Rule {
         boolean writeFile;
-        /** 可选规则：未命中不算失败（只用于"某些包本身已经自带"的修饰性改动）。 */
         boolean optional;
-        /** 行内锚点：from/to 不保留末尾换行（用于插在一行中间，比如 `sliders=` 后面）。 */
         boolean noEol;
         String path;
         String from;
@@ -290,7 +377,7 @@ public final class Patcher {
             text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
 
-        String[] lines = text.split("\r?\n");
+        String[] lines = text.split("\\r?\\n");
         Patch patch = new Patch();
         int[] i = { 0 };
 
@@ -384,7 +471,6 @@ public final class Patcher {
             String text = raw.replace("\r\n", "\n");
 
             if (!text.contains(from)) {
-                /* 幂等：替换结果已在文件里 = 这条已经打过了（例如打的是 test 这种已经改过的包） */
                 if (text.contains(to)) {
                     System.out.println(GrassWaveClient.LOG + "  already: " + rule.path);
 
@@ -416,7 +502,6 @@ public final class Patcher {
         return text.endsWith("\n") ? text.substring(0, text.length() - 1) : text;
     }
 
-    /** 保证补丁只能写到副本内部（防止 ../ 逃逸）。 */
     private static Path resolveInside(Path root, String relative) {
         if (relative == null || relative.isEmpty()) {
             return null;
@@ -468,7 +553,7 @@ public final class Patcher {
 
             String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
 
-            for (String line : text.split("\r?\n")) {
+            for (String line : text.split("\\r?\\n")) {
                 String t = line.trim();
 
                 if (t.startsWith("@target ")) {
@@ -486,17 +571,11 @@ public final class Patcher {
                 }
             }
         } catch (Exception ignored) {
-            /* 只是展示，失败无所谓 */
         }
 
         return out;
     }
 
-    /**
-     * 列表里显示的一行字：补丁名 + 支持的最低光影包版本，例如
-     * {@code Complementary（最低 r5.5+）}。数据来自 .gw 头部的 {@code @name / @minpack}，
-     * 改补丁不用改 Java。
-     */
     public static String label(String resource) {
         Map<String, String> info = describe(resource);
         String name = info.get("name");

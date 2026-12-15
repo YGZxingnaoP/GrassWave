@@ -6,23 +6,29 @@ import com.grasswave.form.WindSphereForm;
 import com.grasswave.wave.RegionRegistry;
 import com.grasswave.wave.WaveRegistry;
 import mchorse.bbs_mod.film.BaseFilmController;
+import mchorse.bbs_mod.film.FilmMatrices;
 import mchorse.bbs_mod.film.replays.Replay;
 import mchorse.bbs_mod.forms.entities.IEntity;
 import mchorse.bbs_mod.forms.forms.Form;
 import mchorse.bbs_mod.utils.pose.Transform;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
 import net.minecraft.util.math.Vec3d;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
-import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
- * 每帧从胶片收集风球 / 风箱（不挂在 FormUtilsClient.render 上：那条路只在 form 被真正画出来时
- * 触发，镜头外或只出现在 UI 预览时球心会丢失 / 被预览矩阵污染）。
- * 这里遍历的是胶片当前所有 actor 实体，球心来自关键帧插值出来的实体位置，与镜头无关。
+ * 每帧从胶片收集风球 / 风箱（遍历胶片所有启用中的 actor 实体，镜头外也持续生效）。
+ * 优先读渲染器反解的真实世界变换（含 Anchor / 父级 BodyPart），出屏超过 500ms 未渲染时
+ * 用 BBS 的 FilmMatrices + form.transform 合成兜底变换，保留平移、旋转与缩放。
  */
 public final class FilmWindCollector {
+    private static final FormWorldCache.Entry FALLBACK = new FormWorldCache.Entry();
+    private static final Vector3f TEMP_DIR = new Vector3f();
+
     private FilmWindCollector() {}
 
     public static void onFilmRender(BaseFilmController controller, WorldRenderContext context) {
@@ -31,13 +37,13 @@ public final class FilmWindCollector {
         WaveRegistry.beginFrame(camera.x, camera.y, camera.z);
         RegionRegistry.beginFrame(camera.x, camera.y, camera.z);
 
-        collect(controller, context.tickDelta());
+        collect(controller, context.tickDelta(), camera.x, camera.y, camera.z);
 
         WaveRegistry.endFrame(GrassWaveSettings.maxSpheres());
         RegionRegistry.endFrame();
     }
 
-    private static void collect(BaseFilmController controller, float delta) {
+    private static void collect(BaseFilmController controller, float delta, double camX, double camY, double camZ) {
         Map<String, IEntity> entities = controller.getEntities();
 
         if (entities == null || entities.isEmpty()) {
@@ -57,82 +63,59 @@ public final class FilmWindCollector {
                 continue;
             }
 
-            double x = lerp(entity.getPrevX(), entity.getX(), delta);
-            double y = lerp(entity.getPrevY(), entity.getY(), delta);
-            double z = lerp(entity.getPrevZ(), entity.getZ(), delta);
+            FormWorldCache.Entry worldPose = FormWorldCache.get(entity, form);
 
-            Transform transform = transform(form);
-            /* ★ 有渲染器反解出来的真实原点就直接用（含 translate / 旋转 / 缩放）；
-               出屏没画过时才回落到实体位置 —— 绝不自己拼 translate（它不在世界轴上）。 */
-            FormWorldCache.Entry origin = FormWorldCache.get(form);
-
-            if (origin != null) {
-                x = origin.x;
-                y = origin.y;
-                z = origin.z;
+            if (worldPose == null) {
+                worldPose = computeFallbackPose(entity, form, delta, camX, camY, camZ);
             }
 
             if (form instanceof WindSphereForm) {
-                submitSphere(entity, (WindSphereForm) form, origin, x, y, z);
+                submitSphere(entity, (WindSphereForm) form, worldPose);
             } else {
-                submitRegion(entity, (WindRegionForm) form, origin, transform, x, y, z);
+                submitRegion(entity, (WindRegionForm) form, worldPose);
             }
         }
     }
 
-    private static void submitSphere(IEntity entity, WindSphereForm sphere, FormWorldCache.Entry origin, double x, double y, double z) {
-        /* 线框画在 form 的栈里，会跟着「变换 → 缩放」一起变大；半径也要乘同一个缩放，
-           否则放大后线框变大、受力范围不变。球是各向同性的，三个轴取平均。 */
-        float radius = sphere.radius.get();
+    /** 出屏超过 STALE_MS 时的兜底世界变换：先扣相机原点保持大坐标精度，再叠加 form.transform。 */
+    private static FormWorldCache.Entry computeFallbackPose(IEntity entity, Form form, float delta, double camX, double camY, double camZ) {
+        Matrix4f m = FilmMatrices.getMatrixForRenderWithRotation(entity, camX, camY, camZ, delta);
+        Transform transform = transform(form);
 
-        if (origin != null) {
-            radius *= (origin.sx + origin.sy + origin.sz) / 3.0F;
+        if (transform != null) {
+            m.mul(transform.createMatrix());
         }
 
-        /* 波前速度 = |球心速度| + |半径变化率|。绝不能用逐 tick 的 (cur - prev)：那是 20 Hz 阶跃，
-           尾迹长度每秒跳 20 次 → 顿挫。这里每帧算一次再低通，输出连续。 */
-        float speed = frontSpeed(entity, x, y, z, radius);
+        FormWorldCache.decompose(m, camX, camY, camZ, FALLBACK);
 
-        WaveRegistry.submit(entity, x, y, z, radius, sphere.strength.get(),
+        return FALLBACK;
+    }
+
+    private static void submitSphere(IEntity entity, WindSphereForm sphere, FormWorldCache.Entry pose) {
+        /* 球体各向同性，半径乘三轴缩放均值，与参考线大小严格同步 */
+        float radius = sphere.radius.get() * ((pose.sx + pose.sy + pose.sz) / 3.0F);
+        float speed = frontSpeed(entity, pose.x, pose.y, pose.z, radius);
+
+        WaveRegistry.submit(entity, pose.x, pose.y, pose.z, radius, sphere.strength.get(),
                             sphere.falloff.get(), sphere.shell.get(), speed);
     }
 
-    private static void submitRegion(IEntity entity, WindRegionForm region, FormWorldCache.Entry origin, Transform transform, double x, double y, double z) {
-        /* 尺寸：有真实缩放就用它（含 form 的 scale），否则用 transform.scale 的绝对值 */
-        float sx = 1.0F;
-        float sy = 1.0F;
-        float sz = 1.0F;
-
-        if (origin != null) {
-            sx = origin.sx;
-            sy = origin.sy;
-            sz = origin.sz;
-        } else if (transform != null) {
-            sx = Math.abs(transform.scale.x);
-            sy = Math.abs(transform.scale.y);
-            sz = Math.abs(transform.scale.z);
-        }
-
+    private static void submitRegion(IEntity entity, WindRegionForm region, FormWorldCache.Entry pose) {
         int flags = (region.box.get() ? 1 : 0) | (region.fill.get() ? 2 : 0) | (region.replace.get() ? 4 : 0);
         float base = WindRegionForm.BASE_HALF;
 
-        /* 旋转：直接取渲染矩阵反解出来的那个（actor / form 怎么转都跟得上） */
-        float qx = 0.0F;
-        float qy = 0.0F;
-        float qz = 0.0F;
-        float qw = 1.0F;
+        Quaternionf rot = pose.rot;
+        Vector3f dir = region.windVector(TEMP_DIR);
 
-        if (origin != null) {
-            qx = origin.rot.x;
-            qy = origin.rot.y;
-            qz = origin.rot.z;
-            qw = origin.rot.w;
+        /* 局部风向：将风箱自身局部方向旋转到世界空间，随箱体旋转丝滑转向、不经过 0 */
+        if (region.localDir.get() && dir.lengthSquared() > 1.0E-10F) {
+            rot.transform(dir);
         }
 
-        RegionRegistry.submit(entity, x, y, z,
-                              base * sx, base * sy, base * sz,
-                              region.dirX.get(), region.dirY.get(), region.dirZ.get(),
-                              qx, qy, qz, qw,
+        RegionRegistry.submit(entity, pose.x, pose.y, pose.z,
+                              base * pose.sx, base * pose.sy, base * pose.sz,
+                              dir.x, dir.y, dir.z,
+                              rot.x, rot.y, rot.z, rot.w,
                               region.falloff.get(), region.shell.get(), region.spread.get(), flags);
     }
 
@@ -143,9 +126,9 @@ public final class FilmWindCollector {
         return replay == null || replay.enabled == null || Boolean.TRUE.equals(replay.enabled.get());
     }
 
-    /* ── 波前速度（标量）：只用帧差 + 指数平滑，输出连续，天然没有逐 tick 阶跃 ── */
+    /* ── 波前速度（标量）：帧差 + 0.15s EMA，WeakHashMap 避免旧胶片实体滞留 ── */
 
-    private static final Map<Object, Probe> PROBES = new IdentityHashMap<>();
+    private static final Map<Object, Probe> PROBES = new WeakHashMap<>();
 
     private static float frontSpeed(Object key, double x, double y, double z, float radius) {
         long now = System.nanoTime();
@@ -165,7 +148,6 @@ public final class FilmWindCollector {
                 double center = Math.sqrt(dx * dx + dy * dy + dz * dz) / dt;
                 double grow = Math.abs(radius - p.radius) / dt;
                 float raw = (float) (center + grow);
-                /* 时间常数 0.15 秒：抹平 tick 阶跃，又不至于让"猛的一下"失去冲击感 */
                 float a = (float) Math.min(1.0, dt / 0.15);
 
                 p.speed += (raw - p.speed) * a;
@@ -178,23 +160,7 @@ public final class FilmWindCollector {
         p.radius = radius;
         p.time = now;
 
-        pruneProbes(now);
-
         return p.speed;
-    }
-
-    private static void pruneProbes(long now) {
-        if (PROBES.size() <= 64) {
-            return;
-        }
-
-        Iterator<Map.Entry<Object, Probe>> it = PROBES.entrySet().iterator();
-
-        while (it.hasNext()) {
-            if ((now - it.next().getValue().time) / 1e9 > 2.0) {
-                it.remove();
-            }
-        }
     }
 
     private static final class Probe {
@@ -204,14 +170,9 @@ public final class FilmWindCollector {
         float speed;
     }
 
-    /** form 自身变换（大多数情况下是默认值，用户挪动 / 缩放 / 打关键帧后才有内容）。 */
     private static Transform transform(Form form) {
         Object value = form.transform == null ? null : form.transform.get();
 
         return value instanceof Transform ? (Transform) value : null;
-    }
-
-    private static double lerp(double from, double to, float delta) {
-        return from + (to - from) * delta;
     }
 }

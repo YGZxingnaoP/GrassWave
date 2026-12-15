@@ -21,10 +21,11 @@ ROOT = os.path.dirname(HERE)
 PATCH_DIR = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave", "patches")
 PACKS = os.environ.get("GRASSWAVE_PACKS") or r"D:\HMCL\.minecraft\versions\BBS_studio\shaderpacks"
 
-# 我们自己新增/改写的函数：必须"先定义后调用"
 OURS = [
     "GrassWaveOne", "GrassWaveForce", "GrassWaveApply", "GrassWavePush",
-    "GrassWaveRegionAdd", "GrassWaveRegionAccum", "GrassWaveRegionForce", "GrassWaveWind",
+    "GrassWaveRegionSamplePos", "GrassWaveRegionAdd", "GrassWaveRegionAccum",
+    "GrassWavePrepareRegion", "GrassWaveWind", "GrassWaveRegionLean",
+    "GrassWaveRegionLift", "GrassWaveComb",
     "GetWindRaw", "GetWindRawAt", "GetWindVector", "GetWindVectorAt", "WindVectorOf",
     "ApplyWindToWave", "FoldOffsetToWind", "GetWindLean", "GetWindSwayDir", "GetWindLift",
 ]
@@ -112,12 +113,11 @@ def apply_rules(root, rules):
 
         text = read_text(target)
         if a not in text:
-            continue   # verify_patch.py 负责报 miss，这里只管打得上
+            continue
         open(target, "w", encoding="utf-8", newline="\n").write(text.replace(a, b))
 
 
 def resolve(root, entry, seen=None, depth=0):
-    """把 #include "..." 递归展开（路径相对 shaders/）。"""
     if depth > 12:
         return ""
 
@@ -147,17 +147,9 @@ def strip_comments(text):
 def check_order(label, text):
     code = strip_comments(text)
     for name in OURS:
-        m = re.search(r"\b(?:vec3|vec2|vec4|float)\s+%s\s*\(" % name, code)
+        m = re.search(r"\b(?:void|vec3|vec2|vec4|float)\s+%s\s*\(" % name, code)
         if not m:
             continue
-        if code[m.end() - 1:].startswith(")") or ";" in code[m.end():code.find("{", m.end()) if "{" in code[m.end():] else 0]:
-            pass
-        defn = code.find("{", m.end())
-        if defn < 0:
-            continue
-        proto = code.find(";", m.end())
-        first_def = defn if (proto < 0 or proto > defn) else defn
-        # 定义行之前是否已经有调用（排除原型声明本身）
         head = code[:m.start()]
         calls = [c.start() for c in re.finditer(r"\b%s\s*\(" % name, head)]
         if calls:
