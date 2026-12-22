@@ -41,6 +41,10 @@ public class WindRegionForm extends Form {
     public final ValueFloat gust = new ValueFloat("gust", 0.0F, 0.0F, 2.0F);
     /** 阵风波浪频率（1.0 = 舒缓自然草浪，越大越快越密）。 */
     public final ValueFloat gustFreq = new ValueFloat("gustFreq", 1.0F, 0.1F, 5.0F);
+    /** 离开风箱干涉后的恢复缓冲时长（秒，0 = 关闭动态尾流与关闭淡出）。 */
+    public final ValueFloat exitFade = new ValueFloat("exitFade", 0.5F, 0.0F, 3.0F);
+    /** 离开风箱恢复时的欠阻尼弹簧回弹幅度（0 = 关闭，纯平滑单调归位）。 */
+    public final ValueFloat exitRebound = new ValueFloat("exitRebound", 0.0F, 0.0F, 1.0F);
 
     public WindRegionForm() {
         super();
@@ -57,6 +61,8 @@ public class WindRegionForm extends Form {
         this.add(this.spread);
         this.add(this.gust);
         this.add(this.gustFreq);
+        this.add(this.exitFade);
+        this.add(this.exitRebound);
     }
 
     /** 按当前极坐标参数还原三维风向量（localDir=true 时为局部空间，否则为世界空间）。 */

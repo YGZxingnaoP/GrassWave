@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 PATCH_DIR = os.path.join(ROOT, "src", "main", "resources", "assets", "grasswave", "patches")
 
-VERSION = 43
+VERSION = 45
 
 YAW_VALS = " ".join(f"{v:.1f}" for v in range(-360, 362, 2))
 PITCH_VALS = " ".join(f"{v:.1f}" for v in range(-90, 91, 1))
@@ -38,10 +38,10 @@ uniform vec4 wave7A; uniform vec4 wave7B;
 uniform vec4 wave8A; uniform vec4 wave8B;
 
 uniform float regionCount;
-uniform vec4 rg1Pos; uniform vec4 rg1Half; uniform vec4 rg1Dir; uniform vec4 rg1Rot; uniform vec4 rg1Ext;
-uniform vec4 rg2Pos; uniform vec4 rg2Half; uniform vec4 rg2Dir; uniform vec4 rg2Rot; uniform vec4 rg2Ext;
-uniform vec4 rg3Pos; uniform vec4 rg3Half; uniform vec4 rg3Dir; uniform vec4 rg3Rot; uniform vec4 rg3Ext;
-uniform vec4 rg4Pos; uniform vec4 rg4Half; uniform vec4 rg4Dir; uniform vec4 rg4Rot; uniform vec4 rg4Ext;"""
+uniform vec4 rg1Pos; uniform vec4 rg1Half; uniform vec4 rg1Dir; uniform vec4 rg1Rot; uniform vec4 rg1Ext; uniform vec4 rg1Vel;
+uniform vec4 rg2Pos; uniform vec4 rg2Half; uniform vec4 rg2Dir; uniform vec4 rg2Rot; uniform vec4 rg2Ext; uniform vec4 rg2Vel;
+uniform vec4 rg3Pos; uniform vec4 rg3Half; uniform vec4 rg3Dir; uniform vec4 rg3Rot; uniform vec4 rg3Ext; uniform vec4 rg3Vel;
+uniform vec4 rg4Pos; uniform vec4 rg4Half; uniform vec4 rg4Dir; uniform vec4 rg4Rot; uniform vec4 rg4Ext; uniform vec4 rg4Vel;"""
 
 SHARED_WAVE_CORE = """/* 二阶欠阻尼弹簧行进阵风波（仅幅度 + 频率 2 个参数，gustAmp == 0 时零效果零开销）：
    主波平滑推倒 → 惯性回弹越过基线 → 阻尼震荡衰减归位（C∞ 连续，无硬截断无鬼畜）。 */
@@ -120,11 +120,104 @@ vec3 GrassWaveRegionSamplePos(vec3 worldPos, float baseY) {
     return p;
 }
 
-void GrassWaveRegionAdd(vec3 p, vec4 posM, vec4 halfS, vec4 dirE, vec4 rot, vec4 ext,
-                        inout vec3 fadd, inout vec3 vrep, inout float occAdd, inout float occRep,
-                        inout float profSum) {
+/* 风箱静态空间权重：使用起止导数均为 0 的平滑 S 曲线，消除边界折角与断崖弹回 */
+float GrassWaveRegionProf(vec3 q, float box, float fill, float W, float k, float e) {
+    float ddRaw = (box > 0.5)
+        ? (max(max(abs(q.x), abs(q.y)), abs(q.z)) - 1.0)
+        : (length(q) - 1.0);
+
+    float dd   = (fill > 0.5) ? max(ddRaw, 0.0) : ddRaw;
+    float u    = clamp(abs(dd) / W, 0.0, 1.0);
+    float band = 1.0 - smoothstep(0.0, 1.0, u);
+
+    float maskIn = 1.0;
+    if (fill > 0.5 && k < 0.0) {
+        maskIn = (ddRaw < 0.0) ? smoothstep(0.0, min(1.0, -k), clamp(-ddRaw, 0.0, 1.0)) : 0.0;
+    }
+
+    return (band > 1e-6) ? pow(band, max(e, 0.5)) * maskIn : 0.0;
+}
+
+/* 计算顶点沿风箱运动反方向回溯 s ∈ [0, 1] 与风箱的最近退出时刻；风箱前方恒返回 0 */
+float GrassWaveWakeS(vec3 q, vec3 w, float box) {
+    float ww = dot(w, w);
+    if (ww <= 1e-6) return 0.0;
+
+    if (box > 0.5) {
+        float tEnter = -1e9;
+        float tExit  =  1e9;
+        float wEnter =  0.0;
+        float wExit  =  0.0;
+
+        if (abs(w.x) > 1e-6) {
+            float ax = (-1.0 - q.x) / w.x;
+            float bx = ( 1.0 - q.x) / w.x;
+            float t0 = min(ax, bx);
+            float t1 = max(ax, bx);
+            if (t0 > tEnter) { tEnter = t0; wEnter = abs(w.x); }
+            if (t1 < tExit)  { tExit  = t1; wExit  = abs(w.x); }
+        }
+        if (abs(w.y) > 1e-6) {
+            float ay = (-1.0 - q.y) / w.y;
+            float by = ( 1.0 - q.y) / w.y;
+            float t0 = min(ay, by);
+            float t1 = max(ay, by);
+            if (t0 > tEnter) { tEnter = t0; wEnter = abs(w.y); }
+            if (t1 < tExit)  { tExit  = t1; wExit  = abs(w.y); }
+        }
+        if (abs(w.z) > 1e-6) {
+            float az = (-1.0 - q.z) / w.z;
+            float bz = ( 1.0 - q.z) / w.z;
+            float t0 = min(az, bz);
+            float t1 = max(az, bz);
+            if (t0 > tEnter) { tEnter = t0; wEnter = abs(w.z); }
+            if (t1 < tExit)  { tExit  = t1; wExit  = abs(w.z); }
+        }
+
+        float s = (tEnter <= tExit)
+            ? tEnter
+            : ((wEnter * tEnter + wExit * tExit) / max(wEnter + wExit, 1e-6));
+        return clamp(s, 0.0, 1.0);
+    }
+
+    float c = dot(q, q) - 1.0;
+    float b = dot(q, w);
+    if (c <= 0.0 || b >= 0.0) return 0.0;
+
+    float disc = b * b - ww * c;
+    float s = (disc >= 0.0) ? ((-b - sqrt(disc)) / ww) : (-b / ww);
+    return clamp(s, 0.0, 1.0);
+}
+
+/* 评估回溯时刻 s 的离箱恢复权重：rebound == 0 时临界阻尼纯平滑归位，> 0 时欠阻尼弹簧回弹 */
+float GrassWaveWakeEval(vec3 q, vec3 w, float s, float box, float fill, float W, float k, float e,
+                        float rebound, out float envOut) {
+    float profPast = GrassWaveRegionProf(q + s * w, box, fill, W, k, e);
+
+    if (profPast <= 1e-5) {
+        envOut = 0.0;
+        return 0.0;
+    }
+
+    float win = 1.0 - s * s;
+    win *= win;
+
+    float decay = exp(-2.4 * s) * win;
+    float mono  = decay * (1.0 + 2.4 * s);
+
+    envOut = profPast * mono;
+
+    if (rebound <= 1e-5) return envOut;
+
+    float om = 9.424778 * rebound;
+    return profPast * decay * (cos(om * s) + (2.4 / om) * sin(om * s));
+}
+
+void GrassWaveRegionAdd(vec3 p, vec4 posM, vec4 halfS, vec4 dirE, vec4 rot, vec4 ext, vec4 vel,
+                        inout vec3 fadd, inout vec3 vrep, inout float occRep) {
     vec3 h = halfS.xyz;
-    if (h.x <= 0.001) return;
+    float fadeW = vel.w;
+    if (h.x <= 0.001 || abs(fadeW) <= 1e-5) return;
 
     vec3 c = posM.xyz;
     float m = posM.w;
@@ -132,6 +225,7 @@ void GrassWaveRegionAdd(vec3 p, vec4 posM, vec4 halfS, vec4 dirE, vec4 rot, vec4
     vec3 dv = dirE.xyz;
     float e = dirE.w;
     float t = ext.x;
+    float rebound = ext.w;
 
     float box     = mod(m, 2.0);
     float fill    = mod(floor(m * 0.5), 2.0);
@@ -144,73 +238,92 @@ void GrassWaveRegionAdd(vec3 p, vec4 posM, vec4 halfS, vec4 dirE, vec4 rot, vec4
         l = d + 2.0 * cross(iq, cross(iq, d) + rot.w * d);
     }
     vec3 q = l / h;
-    float ddRaw = (box > 0.5)
-        ? (max(max(abs(q.x), abs(q.y)), abs(q.z)) - 1.0)
-        : (length(q) - 1.0);
 
     float T       = max(t, 1e-3);
     float halfRef = min(h.x, min(h.y, h.z));
     float k       = s / max(halfRef, 1e-3);
     float W       = T + max(k, 0.0);
 
-    float dd   = (fill > 0.5) ? max(ddRaw, 0.0) : ddRaw;
-    float u    = abs(dd) / W;
-    float band = exp(-3.0 * u) * max(0.0, 1.0 - u * u);
+    float prof = GrassWaveRegionProf(q, box, fill, W, k, e);
+    float profPush = prof;
+    float occ = prof;
 
-    float maskIn = 1.0;
-    if (fill > 0.5 && k < 0.0) {
-        maskIn = (ddRaw < 0.0) ? smoothstep(0.0, min(1.0, -k), clamp(-ddRaw, 0.0, 1.0)) : 0.0;
-    }
-    float prof = (band > 1e-6) ? pow(band, max(e, 0.5)) * maskIn : 0.0;
+    /* 移动风箱定向尾流（仅在风箱身后生效，前方草不受影响；静止或 exitFade == 0 时零开销） */
+    vec3 w = vel.xyz;
+    float ww = dot(w, w);
+    if (ww > 1e-6 && prof < 0.9999) {
+        float effRebound = (replace > 0.5) ? 0.0 : rebound;
+        float wakeEnv = 0.0;
+        float wakeSigned = 0.0;
 
-    float occ = (fill > 0.5) ? ((1.0 - smoothstep(0.0, W, ddRaw)) * maskIn) : prof;
+        float s1 = GrassWaveWakeS(q, w, box);
+        if (s1 > 1e-5 && s1 < 0.99999) {
+            wakeSigned = GrassWaveWakeEval(q, w, s1, box, fill, W, k, e, effRebound, wakeEnv);
+        }
 
-    /* 沿风箱风向阻尼行进阵风（锚定风箱相对坐标 d.xz，ext.y == 0 时零开销） */
-    vec3 dvEff = dv;
-    if (ext.y > 1e-5 && prof > 1e-5) {
-        float dLen = length(dv.xz);
-        if (dLen > 1e-5) {
-            dvEff *= GrassWaveGust(d.xz, dv.xz / dLen, ext.y, ext.z, frameTimeCounter);
+        if (box > 0.5) {
+            vec3 e0 = clamp(q, vec3(-1.0), vec3(1.0)) - q;
+            float s2 = clamp(dot(e0, w) / ww, 0.0, 1.0);
+            if (s2 > 1e-5 && s2 < 0.99999 && abs(s2 - s1) > 1e-3) {
+                float env2 = 0.0;
+                float val2 = GrassWaveWakeEval(q, w, s2, box, fill, W, k, e, effRebound, env2);
+                if (env2 > wakeEnv) {
+                    wakeEnv = env2;
+                    wakeSigned = val2;
+                }
+            }
+        }
+
+        if (wakeEnv > 1e-5) {
+            profPush = (wakeSigned >= 0.0)
+                ? max(prof, wakeSigned)
+                : (prof + wakeSigned * (1.0 - prof));
+            occ = max(occ, wakeEnv);
         }
     }
 
-    fadd += dvEff * prof;
-    profSum += prof;
+    profPush *= fadeW;
+    occ *= clamp(fadeW, 0.0, 1.0);
+
+    /* 沿风箱风向阻尼行进阵风（锚定风箱相对坐标 d.xz，ext.y == 0 时零开销） */
+    vec3 dvEff = dv;
+    if (ext.y > 1e-5 && ((replace > 0.5) ? (occ > 1e-5) : (profPush > 1e-5))) {
+        float dLen = length(dv.xz);
+        if (dLen > 1e-5) {
+            dvEff.xz *= GrassWaveGust(d.xz, dv.xz / dLen, ext.y, ext.z, frameTimeCounter);
+        }
+    }
 
     if (replace > 0.5) {
         occRep += occ;
-        vrep += dv * GW_REGION_WIND_SCALE * occ;
+        vrep += dvEff * occ;
     } else {
-        occAdd += occ;
+        fadd += dvEff * profPush;
     }
 }
 
 vec3  gwRgFadd     = vec3(0.0);
 vec3  gwRgVrep     = vec3(0.0);
 float gwRgTakeOver = 0.0;
-float gwRgProfSum  = 0.0;
 
-void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOver, out float profSum) {
+void GrassWaveRegionAccum(vec3 p, out vec3 fadd, out vec3 vrep, out float takeOver) {
     fadd = vec3(0.0);
     vrep = vec3(0.0);
     takeOver = 0.0;
-    profSum = 0.0;
 
     if (regionCount < 0.5) return;
 
-    float occAdd = 0.0;
     float occRep = 0.0;
 
-    if (rg1Half.x > 0.001) GrassWaveRegionAdd(p, rg1Pos, rg1Half, rg1Dir, rg1Rot, rg1Ext, fadd, vrep, occAdd, occRep, profSum);
-    if (GW_REGION_COUNT > 1 && rg2Half.x > 0.001) GrassWaveRegionAdd(p, rg2Pos, rg2Half, rg2Dir, rg2Rot, rg2Ext, fadd, vrep, occAdd, occRep, profSum);
-    if (GW_REGION_COUNT > 2 && rg3Half.x > 0.001) GrassWaveRegionAdd(p, rg3Pos, rg3Half, rg3Dir, rg3Rot, rg3Ext, fadd, vrep, occAdd, occRep, profSum);
-    if (GW_REGION_COUNT > 3 && rg4Half.x > 0.001) GrassWaveRegionAdd(p, rg4Pos, rg4Half, rg4Dir, rg4Rot, rg4Ext, fadd, vrep, occAdd, occRep, profSum);
+    if (rg1Half.x > 0.001) GrassWaveRegionAdd(p, rg1Pos, rg1Half, rg1Dir, rg1Rot, rg1Ext, rg1Vel, fadd, vrep, occRep);
+    if (GW_REGION_COUNT > 1 && rg2Half.x > 0.001) GrassWaveRegionAdd(p, rg2Pos, rg2Half, rg2Dir, rg2Rot, rg2Ext, rg2Vel, fadd, vrep, occRep);
+    if (GW_REGION_COUNT > 2 && rg3Half.x > 0.001) GrassWaveRegionAdd(p, rg3Pos, rg3Half, rg3Dir, rg3Rot, rg3Ext, rg3Vel, fadd, vrep, occRep);
+    if (GW_REGION_COUNT > 3 && rg4Half.x > 0.001) GrassWaveRegionAdd(p, rg4Pos, rg4Half, rg4Dir, rg4Rot, rg4Ext, rg4Vel, fadd, vrep, occRep);
 
-    if (occRep > 1.0) {
+    if (occRep > 1e-5) {
         vrep /= occRep;
+        takeOver = clamp(occRep, 0.0, 1.0);
     }
-
-    takeOver = clamp(occRep, 0.0, 1.0) * (1.0 - clamp(occAdd, 0.0, 1.0));
 }
 
 void GrassWavePrepareRegion(vec3 worldPos, float baseY) {
@@ -218,25 +331,20 @@ void GrassWavePrepareRegion(vec3 worldPos, float baseY) {
         gwRgFadd = vec3(0.0);
         gwRgVrep = vec3(0.0);
         gwRgTakeOver = 0.0;
-        gwRgProfSum = 0.0;
         return;
     }
 
-    GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, baseY), gwRgFadd, gwRgVrep, gwRgTakeOver, gwRgProfSum);
+    GrassWaveRegionAccum(GrassWaveRegionSamplePos(worldPos, baseY), gwRgFadd, gwRgVrep, gwRgTakeOver);
 }
 
-/* 替换模式：水平 XZ 平面角度球面插值（atan SLERP），180° 反向绕弧过渡不经过零点死区 */
+/* 替换模式（真·局部替换）：按 takeOver 把全局风平滑替换为风箱风场；
+   双方均有水平风时走水平 XZ 平面 atan SLERP（180° 反向绕弧不经零点死区）；
+   风箱强度为 0 时充当避风罩，把箱内全局风平滑归零。 */
 vec3 GrassWaveWind(vec3 raw) {
-    float len = length(raw);
+    if (gwRgTakeOver <= 1e-5) return raw;
 
-    if (len < 1e-5 || gwRgTakeOver <= 1e-5) return raw;
-
-    float vlen = length(gwRgVrep);
-
-    if (vlen < 1e-5) return raw;
-
-    float t = gwRgTakeOver * min(vlen, 1.0);
-    vec3 target = (gwRgVrep / vlen) * len;
+    float t = gwRgTakeOver;
+    vec3 target = gwRgVrep;
 
     vec2 hRaw = raw.xz;
     vec2 hTgt = target.xz;
@@ -259,6 +367,11 @@ vec3 GrassWaveWind(vec3 raw) {
     }
 
     return mix(raw, target, t);
+}
+
+/* 统一合风场：先用替换风箱平滑接管全局风，再线性叠加所有叠加模式风箱 */
+vec3 GrassWaveNetWind(vec3 rawGlobal) {
+    return GrassWaveWind(rawGlobal) + gwRgFadd;
 }"""
 
 COMP_GW = f"""@target Complementary
@@ -269,20 +382,12 @@ COMP_GW = f"""@target Complementary
 
 @file shaders/lib/misc/windControl.glsl
 <<<
-/* WindControl — 极坐标全局风向 + 阻尼行进阵风波浪（Complementary 公共包版 v{VERSION}） */
+/* WindControl — 极坐标全局风向（Complementary 公共包版 v{VERSION}） */
 
 #ifndef INCLUDE_WIND_CONTROL
 #define INCLUDE_WIND_CONTROL
 
 #define WIND_CROSS_SCALE 0.35
-#define WIND_DIP 0.10
-#define WIND_LEAN_FOLIAGE 5.0
-#define WIND_LEAN_LEAVES 4.0
-#define WIND_LIFT_SCALE 0.6
-#define WIND_LIFT_MAX 8.0
-
-vec3 GrassWaveWind(vec3 raw);
-float GrassWaveGust(vec2 posXZ, vec2 dirXZ, float gustAmp, float gustFreq, float time);
 
 vec3 GetWindRaw() {{
     if (abs(WIND_STRENGTH) < 1e-5) return vec3(0.0);
@@ -292,62 +397,6 @@ vec3 GetWindRaw() {{
     float cp = cos(pr);
 
     return vec3(-sin(yr) * cp, sin(pr), cos(yr) * cp) * WIND_STRENGTH;
-}}
-
-vec3 GetWindRawAt() {{
-    return GrassWaveWind(GetWindRaw());
-}}
-
-vec4 WindVectorOf(vec3 raw) {{
-    float len = length(raw);
-
-    if (len < 1e-5) return vec4(0.0);
-
-    vec3 dir = raw / len;
-    vec2 h = dir.xz;
-    float hlen = length(h);
-    vec2 hdir = (hlen > 1e-4) ? (h / hlen) : vec2(0.0);
-
-    return vec4(hdir, len, hlen);
-}}
-
-vec4 GetWindVector() {{
-    return WindVectorOf(GetWindRaw());
-}}
-
-vec4 GetWindVectorAt() {{
-    return WindVectorOf(GetWindRawAt());
-}}
-
-vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 worldPos) {{
-    vec3 raw = GetWindRawAt();
-    vec4 w = WindVectorOf(raw);
-
-    if (w.z <= 0.0) return wave;
-
-    float len = w.z;
-    float hFrac = w.w;
-    float blend = min(len, 1.0);
-
-    if (hFrac > 1e-4) {{
-        vec2 D = w.xy;
-        vec2 P = vec2(-D.y, D.x);
-
-        float gust = GrassWaveGust(worldPos.xz, D, WIND_GUST, WIND_GUST_FREQ, frameTimeCounter);
-        float along = dot(wave.xz, D);
-        float cross = dot(wave.xz, P);
-
-        vec2 dir = D * (along + leanAmount * len * gust) + P * (cross * WIND_CROSS_SCALE);
-
-        wave.xz = mix(wave.xz, dir, blend * hFrac);
-    }}
-
-    float dip = -length(wave.xz) * WIND_DIP * blend;
-    float lift = clamp(raw.y * WIND_LIFT_SCALE, -WIND_LIFT_MAX, WIND_LIFT_MAX);
-
-    wave.y += dip + lift;
-
-    return wave;
 }}
 
 #endif
@@ -360,50 +409,62 @@ vec3 ApplyWindToWave(vec3 wave, float leanAmount, vec3 worldPos) {{
 
 {UNIFORMS}
 
-#define GW_SHELL    0.30
-#define GW_TAU      0.35
-#define GW_TAIL_MAX 1.00
-#define GW_DIP      0.10
-#define GW_PUSH_CAP 1.60
+#define GW_SHELL       0.30
+#define GW_TAU         0.35
+#define GW_TAIL_MAX    1.00
+#define GW_DIP         0.10
+#define GW_PUSH_CAP    1.60
 #define GW_REGION_LEAN 0.50
-#define GW_REGION_WIND_SCALE 0.76
+#define GW_LIFT_SCALE  0.25
 #define GW_REGION_COUNT 4
 
 {SHARED_WAVE_CORE}
 
-vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float lean) {{
-    if (waveCount < 0.5 && regionCount < 0.5) return wave;
+/* 统一合风场应用：在纯原版摆动 wave 上一次性完成梳风、水平倒伏、垂直抬升与合位移下沉 */
+vec3 GrassWaveApply(vec3 wave, vec3 worldPos, float leanScale, float skyFade) {{
+    vec3 rawGlobal = GetWindRaw() * skyFade;
+    float gLen = length(rawGlobal);
 
-    vec3 p = worldPos - cameraPosition;
-    vec3 fSp = GrassWaveForce(p);
+    if (waveCount < 0.5 && regionCount < 0.5 && gLen < 1e-5) return wave;
 
-    vec3 pushSp = vec3(0.0);
-    float hlSp = length(fSp.xz);
-
-    if (hlSp > 1e-5) {{
-        float mag = lean * hlSp;
-        float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
-
-        pushSp = (fSp / hlSp) * amp;
+    float gHLen = length(rawGlobal.xz);
+    if (gHLen > 1e-4 && WIND_GUST > 1e-5) {{
+        rawGlobal.xz *= GrassWaveGust(worldPos.xz, rawGlobal.xz / gHLen, WIND_GUST, WIND_GUST_FREQ, frameTimeCounter);
     }}
 
-    float hRg = length(gwRgFadd.xz);
-    float cover = clamp(gwRgProfSum, 0.0, 1.0) * min(hRg, 1.0);
+    vec3 netWind = GrassWaveNetWind(rawGlobal);
+    float hNet = length(netWind.xz);
 
-    if (cover > 0.0 && hRg > 1e-5) {{
-        vec2 D = gwRgFadd.xz / hRg;
+    if (hNet > 1e-4) {{
+        vec2 D = netWind.xz / hNet;
         vec2 P = vec2(-D.y, D.x);
 
         float along = dot(wave.xz, D);
         float cross = dot(wave.xz, P);
         vec2 combed = D * along + P * (cross * WIND_CROSS_SCALE);
 
-        wave.xz = mix(wave.xz, combed, cover);
+        wave.xz = mix(wave.xz, combed, min(hNet, 1.0));
     }}
 
-    wave.xz += gwRgFadd.xz * GW_REGION_LEAN + pushSp.xz;
-    wave.y  += gwRgFadd.y * GW_REGION_LEAN;
-    wave.y  -= (GW_REGION_LEAN * hRg + length(pushSp.xz)) * GW_DIP;
+    vec3 pushSp = vec3(0.0);
+    if (waveCount > 0.5) {{
+        vec3 p = worldPos - cameraPosition;
+        vec3 fSp = GrassWaveForce(p);
+        float hlSp = length(fSp.xz);
+
+        if (hlSp > 1e-5) {{
+            float mag = GW_REGION_LEAN * leanScale * hlSp;
+            float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
+
+            pushSp = (fSp / hlSp) * amp;
+        }}
+    }}
+
+    vec2 netLean = netWind.xz * (GW_REGION_LEAN * leanScale);
+    vec2 totalPushXZ = netLean + pushSp.xz;
+
+    wave.xz += totalPushXZ;
+    wave.y  += netWind.y * (GW_LIFT_SCALE * leanScale) - length(totalPushXZ) * GW_DIP;
 
     return wave;
 }}
@@ -445,7 +506,7 @@ vec3 GetRawWave(in vec3 pos, float wind) {{
 
     vec3 gwPos = playerPos.xyz + cameraPosition.xyz;
     GrassWavePrepareRegion(gwPos, floor(gwPos.y - 0.5));
-    wave = ApplyWindToWave(wave, WIND_LEAN_FOLIAGE, gwPos);
+    float gwLeanScale = 1.0;
 >>>
 
 @swap shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -457,7 +518,7 @@ vec3 GetRawWave(in vec3 pos, float wind) {{
 
     vec3 gwPos = playerPos.xyz + cameraPosition.xyz;
     GrassWavePrepareRegion(gwPos, floor(gwPos.y - 0.5));
-    wave = ApplyWindToWave(wave, WIND_LEAN_LEAVES, gwPos);
+    float gwLeanScale = 0.8 * (1.0 - inSnowy);
 >>>
 
 @swap-optional shaders/lib/materials/materialMethods/wavingBlocks.glsl
@@ -475,7 +536,12 @@ vec3 GetRawWave(in vec3 pos, float wind) {{
     playerPos.xyz += wave * waveMult;
 >>>
 <<<
-    wave = GrassWaveApply(wave, playerPos.xyz + cameraPosition.xyz, 0.5);
+    #ifdef NO_WAVING_INDOORS
+        float gwSkyFade = clamp((lmCoord.y - 0.87) * 10.0, 0.0, 1.0);
+    #else
+        float gwSkyFade = 1.0;
+    #endif
+    wave = GrassWaveApply(wave, gwPos, gwLeanScale, gwSkyFade);
 
     playerPos.xyz += wave * waveMult;
 >>>
@@ -514,20 +580,16 @@ IRP_GW = f"""@target IterationRP
 
 @file shaders/Lib/IndividualFunctions/WindControl.glsl
 <<<
-/* WindControl — 极坐标全局风向 + 阻尼行进阵风波浪 + 每顶点缓存（IterationRP 版 v{VERSION}） */
+/* WindControl — 极坐标全局风向 + 统一合风场每顶点缓存（IterationRP 版 v{VERSION}） */
 
 #ifndef INCLUDE_WIND_CONTROL
 #define INCLUDE_WIND_CONTROL
 
 #define WIND_CROSS_SCALE 0.35
 #define WIND_LEAN_BLOCKS 0.50
-#define WIND_LEAF_SCALE 0.80
-#define WIND_DIP 0.10
-#define WIND_LIFT_SCALE 0.06
-#define WIND_LIFT_MAX 0.8
-
-vec3 GrassWaveWind(vec3 raw);
-float GrassWaveGust(vec2 posXZ, vec2 dirXZ, float gustAmp, float gustFreq, float time);
+#define WIND_LEAF_SCALE  0.80
+#define WIND_DIP         0.10
+#define WIND_LIFT_SCALE  0.25
 
 vec3 GetWindRaw() {{
     if (abs(WIND_STRENGTH) < 1e-5) return vec3(0.0);
@@ -537,10 +599,6 @@ vec3 GetWindRaw() {{
     float cp = cos(pr);
 
     return vec3(-sin(yr) * cp, sin(pr), cos(yr) * cp) * WIND_STRENGTH;
-}}
-
-vec3 GetWindRawAt() {{
-    return GrassWaveWind(GetWindRaw());
 }}
 
 vec4 WindVectorOf(vec3 raw) {{
@@ -556,69 +614,55 @@ vec4 WindVectorOf(vec3 raw) {{
     return vec4(hdir, len, hlen);
 }}
 
-vec3  gwWindRaw  = vec3(0.0);
-vec4  gwWindVec  = vec4(0.0);
-float gwWindGust = 1.0;
+vec3 gwNetWind = vec3(0.0);
+vec4 gwNetVec  = vec4(0.0);
 
 void GrassWavePrepareWind(vec3 worldPos) {{
-    gwWindRaw = GetWindRawAt();
-    gwWindVec = WindVectorOf(gwWindRaw);
-    gwWindGust = (gwWindVec.z > 0.0 && gwWindVec.w > 1e-4)
-        ? GrassWaveGust(worldPos.xz, gwWindVec.xy, WIND_GUST, WIND_GUST_FREQ, frameTimeCounter)
-        : 1.0;
-}}
+    vec3 rawGlobal = GetWindRaw();
+    float gHLen = length(rawGlobal.xz);
+    if (gHLen > 1e-4 && WIND_GUST > 1e-5) {{
+        rawGlobal.xz *= GrassWaveGust(worldPos.xz, rawGlobal.xz / gHLen, WIND_GUST, WIND_GUST_FREQ, frameTimeCounter);
+    }}
 
-vec4 GetWindVector() {{
-    return gwWindVec;
+    gwNetWind = GrassWaveNetWind(rawGlobal);
+    gwNetVec  = WindVectorOf(gwNetWind);
 }}
 
 vec2 FoldOffsetToWind(vec2 offset) {{
-    vec4 w = gwWindVec;
+    float hLen = gwNetVec.z * gwNetVec.w;
 
-    if (w.z <= 0.0 || w.w <= 1e-4) return offset;
+    if (hLen <= 1e-4) return offset;
 
-    float blend = min(w.z, 1.0) * w.w;
-
-    vec2 D = w.xy;
+    vec2 D = gwNetVec.xy;
     vec2 P = vec2(-D.y, D.x);
+    vec2 folded = D * dot(offset, D) + P * (dot(offset, P) * WIND_CROSS_SCALE);
 
-    float along = dot(offset, D);
-    float cross = dot(offset, P);
-
-    vec2 folded = D * along + P * (cross * WIND_CROSS_SCALE);
-
-    return mix(offset, folded, blend);
+    return mix(offset, folded, min(hLen, 1.0));
 }}
 
-vec2 GetWindLean(vec2 fallback, float heightWeight, float fade) {{
-    vec4 w = gwWindVec;
+float GetVanillaRainWeight() {{
+    return 1.0 - min(gwNetVec.z * gwNetVec.w, 1.0);
+}}
 
-    if (w.z <= 0.0 || w.w <= 1e-4) return fallback;
-
-    float blend = min(w.z, 1.0) * w.w;
-    vec2 lean = w.xy * (WIND_LEAN_BLOCKS * w.z * gwWindGust * heightWeight * fade);
-
-    return mix(fallback, lean, blend);
+vec2 GetWindLean(float heightWeight, float fade) {{
+    return gwNetWind.xz * (WIND_LEAN_BLOCKS * heightWeight * fade);
 }}
 
 vec3 GetWindSwayDir(vec3 fallbackDir) {{
-    vec4 w = gwWindVec;
+    if (gwNetVec.z <= 1e-5) return fallbackDir;
 
-    if (w.z <= 0.0) return fallbackDir;
-
-    float blend = min(w.z, 1.0);
+    float hLen = gwNetVec.z * gwNetVec.w;
+    float hBlend = min(hLen, 1.0);
+    float vBlend = min(gwNetVec.z, 1.0);
     float horizScale = length(fallbackDir.xz);
-    vec2 hDir = (w.w > 1e-4) ? (w.xy * horizScale) : fallbackDir.xz;
-    float vDir = fallbackDir.y + clamp(gwWindRaw.y * 0.25, -1.0, 1.0);
-    vec3 dir = vec3(hDir.x, vDir, hDir.y);
+    vec2 hDir = (hLen > 1e-4) ? mix(fallbackDir.xz, gwNetVec.xy * horizScale, hBlend) : fallbackDir.xz;
+    float vDir = mix(fallbackDir.y, fallbackDir.y + clamp(gwNetWind.y * 0.25, -1.0, 1.0), vBlend);
 
-    return mix(fallbackDir, dir, blend);
+    return vec3(hDir.x, vDir, hDir.y);
 }}
 
-float GetWindLift() {{
-    if (gwWindVec.z <= 0.0) return 0.0;
-
-    return clamp(gwWindRaw.y * WIND_LIFT_SCALE, -WIND_LIFT_MAX, WIND_LIFT_MAX);
+float GetWindLift(float heightWeight, float fade) {{
+    return gwNetWind.y * (WIND_LIFT_SCALE * heightWeight * fade);
 }}
 
 #endif
@@ -636,7 +680,6 @@ float GetWindLift() {{
 #define GW_TAIL_MAX      1.00
 #define GW_IRP_PUSH_LEAN 0.50
 #define GW_PUSH_CAP      1.60
-#define GW_REGION_WIND_SCALE 0.76
 #define GW_REGION_COUNT  4
 
 {SHARED_WAVE_CORE}
@@ -654,27 +697,6 @@ vec2 GrassWavePush(vec3 worldPos, float heightWeight) {{
     float amp = GW_PUSH_CAP * mag / (GW_PUSH_CAP + max(mag, 0.0));
 
     return (f / fl) * (amp * heightWeight);
-}}
-
-vec2 GrassWaveRegionLean(float heightWeight) {{
-    return gwRgFadd.xz * (WIND_LEAN_BLOCKS * heightWeight);
-}}
-
-float GrassWaveRegionLift(float heightWeight) {{
-    return gwRgFadd.y * (WIND_LEAN_BLOCKS * heightWeight);
-}}
-
-vec2 GrassWaveComb(vec2 off) {{
-    float h = length(gwRgFadd.xz);
-    float cover = clamp(gwRgProfSum, 0.0, 1.0) * min(h, 1.0);
-
-    if (cover <= 0.0 || h < 1e-5) return off;
-
-    vec2 D = gwRgFadd.xz / h;
-    vec2 P = vec2(-D.y, D.x);
-    vec2 combed = D * dot(off, D) + P * (dot(off, P) * WIND_CROSS_SCALE);
-
-    return mix(off, combed, cover);
 }}
 
 #endif
@@ -718,8 +740,8 @@ vec2 GrassWaveComb(vec2 off) {{
 void WavingPlants(inout vec4 worldPos, float lightmap){{
 >>>
 <<<
-#include "/Lib/IndividualFunctions/WindControl.glsl"
 #include "/Lib/Misc/grasswave_irp.glsl"
+#include "/Lib/IndividualFunctions/WindControl.glsl"
 
 void WavingPlants(inout vec4 worldPos, float lightmap){{
 >>>
@@ -733,12 +755,11 @@ void WavingPlants(inout vec4 worldPos, float lightmap){{
 \t\t\t\tGrassWavePrepareRegion(gwLeafPos, floor(gwLeafPos.y - 0.5));
 \t\t\t\tGrassWavePrepareWind(gwLeafPos);
 \t\t\t\tworldPos.xyz += sin(timer * (120.0 / vec3(19.0, 11.0, 17.0)) + worldPos.x * 1.2 - worldPos.z * 1.5) * GetWindSwayDir(vec3(1.0, 0.5, 1.0)) * windStrength * rainAmp.x;
-\t\t\t\tfloat gwLeafWeight = WIND_LEAF_SCALE * windFade;
-\t\t\t\tvec2 gwLeafLean = GetWindLean(vec2(0.0), WIND_LEAF_SCALE, windFade);
-\t\t\t\tvec2 gwLeafRg = GrassWaveRegionLean(gwLeafWeight);
-\t\t\t\tvec2 gwLeafPush = GrassWavePush(gwLeafPos, gwLeafWeight);
-\t\t\t\tworldPos.xz += gwLeafLean + gwLeafPush + gwLeafRg;
-\t\t\t\tworldPos.y  += -(length(gwLeafLean) + length(gwLeafRg) + length(gwLeafPush)) * WIND_DIP + (GetWindLift() + GrassWaveRegionLift(1.0)) * gwLeafWeight;
+\t\t\t\tvec2 gwLeafLean = GetWindLean(WIND_LEAF_SCALE, windFade);
+\t\t\t\tvec2 gwLeafPush = GrassWavePush(gwLeafPos, WIND_LEAF_SCALE * windFade);
+\t\t\t\tvec2 gwLeafTotalXZ = gwLeafLean + gwLeafPush;
+\t\t\t\tworldPos.xz += gwLeafTotalXZ;
+\t\t\t\tworldPos.y  += -length(gwLeafTotalXZ) * WIND_DIP + GetWindLift(WIND_LEAF_SCALE, windFade);
 >>>
 
 @swap shaders/Lib/IndividualFunctions/WavingPlants.glsl
@@ -775,19 +796,16 @@ void WavingPlants(inout vec4 worldPos, float lightmap){{
 \t\t\t\tGrassWavePrepareRegion(gwSamplePos, plantBaseY);
 \t\t\t\tGrassWavePrepareWind(gwSamplePos);
 
-\t\t\t\tworldPos.xz += GrassWaveComb(FoldOffsetToWind(offset)) * windStrength;
+\t\t\t\tworldPos.xz += FoldOffsetToWind(offset) * windStrength;
 
-\t\t\t\tvec2 windLean = GetWindLean(vec2(-0.05, 0.02) * rainAmp.x * windStrength, heightWeight, windFade);
-\t\t\t\tworldPos.xz += windLean;
-
-\t\t\t\tvec2 regionLean = GrassWaveRegionLean(heightWeight * windFade);
+\t\t\t\tvec2 rainLean = vec2(-0.05, 0.02) * rainAmp.x * windStrength * GetVanillaRainWeight();
+\t\t\t\tvec2 windLean = GetWindLean(heightWeight, windFade);
 \t\t\t\tvec2 spherePush = GrassWavePush(gwSamplePos, heightWeight * windFade);
-\t\t\t\tworldPos.xz += spherePush + regionLean;
+\t\t\t\tvec2 totalPushXZ = windLean + spherePush;
+\t\t\t\tworldPos.xz += rainLean + totalPushXZ;
 
 \t\t\t\tworldPos.y  += (cos(max(abs(offset.x) * 2.0, abs(offset.y))) - 1.0) * windStrength;
-\t\t\t\tworldPos.y  += -(length(windLean) + length(regionLean) + length(spherePush)) * WIND_DIP;
-\t\t\t\tworldPos.y  += GetWindLift() * heightWeight * windFade;
-\t\t\t\tworldPos.y  += GrassWaveRegionLift(heightWeight * windFade);
+\t\t\t\tworldPos.y  += -length(totalPushXZ) * WIND_DIP + GetWindLift(heightWeight, windFade);
 >>>
 
 @swap-nolf shaders/shaders.properties

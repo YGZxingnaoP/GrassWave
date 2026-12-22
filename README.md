@@ -115,7 +115,7 @@ BBS 里在 Morph /「添加 Form」面板的最底部就能找到它们。
 ![风箱](docs/images/04-region.webp)
 
 ① 左侧列表里选中「风箱」（蓝色箭头图标）
-② 时间轴上是它的 12 个参数，全都能打关键帧；位置、旋转角度和箱体大小直接用 Form 的 **「变换 → 移动 / 旋转 / 缩放」** 调整
+② 时间轴上是它的 14 个参数，全都能打关键帧；位置、旋转角度和箱体大小直接用 Form 的 **「变换 → 移动 / 旋转 / 缩放」** 调整
 
 | 参数 | 默认 | 范围 | 人话说明 & 怎么调 |
 |---|---|---|---|
@@ -125,12 +125,14 @@ BBS 里在 Morph /「添加 Form」面板的最底部就能找到它们。
 | `windPitch`（倾角） | `0°` | `-90° ~ 90°` | **箱里往上吹还是往下压**。正数抬起，负数压低 |
 | `localDir`（随箱旋转） | `开` | 开 / 关 | **风向跟不跟箱子一起转**。开 = 你旋转风箱，里面的风向就跟着转（最顺手，做旋转风扇必开）；关 = 不管箱子怎么歪，风永远朝固定世界方向吹 |
 | `fill`（箱内填充） | `开` | 开 / 关 | **里面满不满**。开 = 整个箱子里面都吹风；关 = 变成空心壳，只有箱壁那一圈吹风 |
-| `replace`（局部替换） | `关` | 开 / 关 | **要不要盖掉全局风向**。关 = 在全局风基础上额外叠加一股风；开 = 把箱子里的**全局风方向**顺滑拧成箱子的方向（只换方向、不改原风力）。全局风为 0 时开关没区别 |
+| `replace`（局部替换） | `关` | 开 / 关 | **要不要盖掉全局风**。关 = 在全局风基础上额外叠加一股风；开 = 在箱子范围内把全局风（方向、风力、麦浪）顺滑替换为箱子自己的风（180° 反向绕弧不断风，不会叠加翻倍）；**把强度设 `0` 还能当「避风罩」把箱内全局风挡掉** |
 | `shell`（软边） | `0.30` | `0.02 ~ 1` | **箱子边缘的羽化宽度**（按半长比例算）。数值越大，箱子边缘过渡越柔和，不会出现“里面狂吹、外面纹丝不动”的硬边界 |
 | `falloff`（锐度） | `1.5` | `0.1 ~ 8` | **边缘衰减快慢**。数字越大，越出界风掉得越干脆；数字越小过渡越平缓 |
 | `spread`（扩散） | `0.0` | `-8 ~ 8` | **把影响范围往外扩或往里收**。正数 = 往箱外多延伸几格柔和过渡；负数 = 往箱内收缩（边缘最弱、越靠近箱心越强，填 `-1` 可做出中心强四周弱的效果） |
 | `gust`（阵风幅度） | `0.0` | `0 ~ 2` | **箱内麦浪有多大**。默认 `0` 关闭；拉到 `0.6 ~ 1.2` 就能让箱子里的麦田/草地滚起一阵阵带阻尼回弹的波浪（见顶部麦浪动图）。*需先调大 `windStrength`* |
 | `gustFreq`（阵风频率） | `1.0` | `0.1 ~ 5` | **箱内麦浪快慢与疏密**。`1.0` 舒缓自然，越小越慢，越大越急促 |
+| `exitFade`（离箱渐退） | `0.5` | `0 ~ 3` | **草离开风箱后缓冲多久才恢复原样（单位：秒）**。风箱移走、缩小或中途关掉时，身后的草不会瞬间“啪”地弹回，而是在这段时间里顺滑回正（风箱前方不会被提前吹倒）；设 `0` 可关闭动态尾流与淡出，只保留平滑软边 |
+| `exitRebound`（离箱回弹） | `0.0` | `0 ~ 1` | **离箱恢复时要不要带弹簧回弹**。默认 `0`（关，纯平滑归位不反摆）；调到 `0.3 ~ 0.6` 时，草回正经过直立位置会顺惯性轻轻反向摆一下再停稳。*仅对风箱有效，需配合 `exitFade > 0` 使用* |
 | **箱子尺寸** | — | 缩放控制 | **不在参数表里**，用 Form 的「变换 → 缩放」调。默认缩放 `1/1/1` 是 `6×6×6` 格；三轴可单独拉，比如缩放 `5/1/5` 就是一个 `30×6×30` 的大片麦田风箱 |
 
 *提示*：风箱和风球可以同时混用（最多同时生效 **4 个风箱** + **8 个风球**）。
@@ -155,17 +157,17 @@ BBS 里在 Morph /「添加 Form」面板的最底部就能找到它们。
 
 > 保留核心公式，完整技术笔记见 [`docs/DEVNOTES.md`](docs/DEVNOTES.md)
 
-### 1. 全局风与叠加位移
+### 1. 统一合风场与位移
 ```glsl
-// 极坐标风向 + 替换风箱水平 SLERP（atan 圆弧插值，180° 反向不经过 0）
-raw    = vec3(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)) * strength
-raw    = GrassWaveWind(raw)
+// 极坐标全局风（含全局麦浪）→ 替换风箱真替换（水平 atan SLERP，180° 不经 0；强度 0 = 避风罩）→ 叠加风箱线性相加
+rawGlobal = vec3(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)) * strength
+netWind   = GrassWaveWind(rawGlobal * gustGlobal) + fRgAdd
 
-// 梳理原版摆动（侧向 ×0.35）+ 全局倒伏 + 风箱推力 + 风球推力
-combed = D * dot(sway, D) + P * (dot(sway, P) * 0.35)
-lean   = hdir * 0.5 * |raw| * gust
-worldPos.xz += (combed + lean + fRg.xz * 0.5 + push.xz) * heightWeight
-worldPos.y  += -(|lean| + |fRg.xz * 0.5| + |push.xz|) * 0.10 + lift
+// 仅对纯原版摆动做一次合风梳风（侧向 ×0.35）；按合水平位移长度扣一次下沉，避免反向抵消压扁草叶
+combed      = D * dot(sway, D) + P * (dot(sway, P) * 0.35)
+totalPushXZ = netWind.xz * 0.50 * heightWeight + pushSphere.xz
+worldPos.xz += combed + totalPushXZ
+worldPos.y  += -length(totalPushXZ) * 0.10 + netWind.y * 0.25 * heightWeight
 // heightWeight：单格 0 → 1，二格高上段 1 → 2；根部 Y 统一取 floor(y - 0.5)
 ```
 
@@ -188,16 +190,18 @@ dd   = |p - c| / R - 1.0,   L = clamp(spd * 0.35 / R, shell, 1.0),   u = |dd| / 
 f    = Σ (d / |d|) * strength * pow(exp(-3*u) * max(0, 1 - u*u), falloff)
 amp  = 1.6 * mag / (1.6 + mag),   mag = 0.5 * |f|
 
-// 风箱（反解视图矩阵 E = V⁻¹·M；未旋转跳过四元数叉乘；线性叠加不限幅）
+// 风箱（反解视图矩阵 E = V⁻¹·M；平滑 S 曲线软边 + 移动定向尾流 + 可选弹簧回弹；线性叠加不限幅）
 l      = (rot.w < 0.99999) ? conj(rot)·(p - c) : (p - c),   q = l / h
 ddRaw  = box ? (max(|qx|, |qy|, |qz|) - 1) : (length(q) - 1)
 W      = shell + max(spread / min(h), 0)
 maskIn = (fill && k < 0) ? (ddRaw < 0 ? smoothstep(0, min(1, -k), -ddRaw) : 0) : 1
-prof   = pow(exp(-3*u) * max(0, 1 - u*u), falloff) * maskIn
-fadd  += dv * gust * prof
+prof   = pow(1 - smoothstep(0, 1, clamp(|dd| / W, 0, 1)), falloff) * maskIn
+// 移动尾流（s ∈ [0, 1] 沿 -v 反向回溯，前方恒 0；rebound=0 临界阻尼归位，>0 欠阻尼回弹）
+wake   = prof(q + s*w) * exp(-2.4*s) * (1 - s²)² * (rebound == 0 ? (1 + 2.4*s) : (cos(om*s) + 2.4/om*sin(om*s)))
+fadd  += dv * gust * profPush
 ```
 
-* **38 个 `vec4` 打包 Uniform**：Java 端每帧上传 8 风球（17）+ 4 风箱（21），停播 0.25s 平滑淡出。
+* **42 个 `vec4` 打包 Uniform**：Java 端每帧上传 8 风球（17）+ 4 风箱（25），单风箱停用按 `exitFade` 独立淡出，胶片停播 0.25s 整体淡出。
 * **每顶点缓存 + 早退**：每顶点只算一次 `GrassWavePrepareRegion / PrepareWind`（Complementary 跳过水/岩浆）；无风直接走原版路径。
 * **防撕裂**：采样一律在位移前执行；两格高植物共享根部 `floor(y - 0.5)`；出屏超 0.5s 用 `FilmMatrices` 兜底。
 
@@ -212,7 +216,7 @@ fadd  += dv * gust * prof
 gradlew remapJar
 ```
 
-产物在 `build/libs/grasswave-1.1.2.jar`，丢进 `mods/` 即可。
+产物在 `build/libs/grasswave-1.1.4.jar`，丢进 `mods/` 即可。
 
 环境：**Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 

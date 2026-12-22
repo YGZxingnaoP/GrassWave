@@ -24,12 +24,12 @@ PACKS = os.environ.get("GRASSWAVE_PACKS") or r"D:\HMCL\.minecraft\versions\BBS_s
 OURS = [
     "GrassWaveGust",
     "GrassWaveOne", "GrassWaveForce", "GrassWaveApply", "GrassWavePush",
-    "GrassWaveRegionSamplePos", "GrassWaveRegionAdd", "GrassWaveRegionAccum",
-    "GrassWavePrepareRegion", "GrassWaveWind",
-    "GrassWaveRegionLean", "GrassWaveRegionLift", "GrassWaveComb",
+    "GrassWaveRegionSamplePos", "GrassWaveRegionProf", "GrassWaveWakeS", "GrassWaveWakeEval",
+    "GrassWaveRegionAdd", "GrassWaveRegionAccum",
+    "GrassWavePrepareRegion", "GrassWaveWind", "GrassWaveNetWind",
     "GrassWavePrepareWind",
-    "GetWindRaw", "GetWindRawAt", "GetWindVector", "GetWindVectorAt", "WindVectorOf",
-    "ApplyWindToWave", "FoldOffsetToWind", "GetWindLean", "GetWindSwayDir", "GetWindLift",
+    "GetWindRaw", "WindVectorOf",
+    "FoldOffsetToWind", "GetVanillaRainWeight", "GetWindLean", "GetWindSwayDir", "GetWindLift",
 ]
 
 CASES = [

@@ -117,7 +117,7 @@ Great for **wind tunnels, fans, canyon drafts, or local wheat waves** — everyt
 ![region](docs/images/04-region.webp)
 
 ① Select **风箱** (blue arrow icon) in the left list
-② All 12 parameters on the timeline can be keyframed; move, rotate and resize the box via the Form's **Transform → Move / Rotate / Scale**
+② All 14 parameters on the timeline can be keyframed; move, rotate and resize the box via the Form's **Transform → Move / Rotate / Scale**
 
 | Parameter | Default | Range | Plain-English guide |
 |---|---|---|---|
@@ -127,12 +127,14 @@ Great for **wind tunnels, fans, canyon drafts, or local wheat waves** — everyt
 | `windPitch` | `0°` | `-90° – 90°` | **Up/down tilt**. Positive lifts foliage up; negative presses it down |
 | `localDir` | `on` | on / off | **Follow box rotation**. On = rotating the Form rotates the wind with it (ideal for turning fans or sweeping gusts); off = wind stays locked to world coordinates |
 | `fill` | `on` | on / off | **Solid or hollow**. On = blows everywhere inside the volume; off = blows only along the boundary wall |
-| `replace` | `off` | on / off | **Override global wind direction**. Off = adds extra wind on top of global wind; on = also rotates the **global wind direction** inside the box smoothly toward the box's direction (keeps original strength). Has no extra effect when global wind is 0 |
+| `replace` | `off` | on / off | **Override global wind**. Off = adds extra wind on top of global wind; on = smoothly replaces the global wind (direction, strength, and gust) inside the box with the box's own wind (sweeps through 180° smoothly without doubling); **set `windStrength = 0` to act as a calm wind shelter** |
 | `shell` | `0.30` | `0.02 – 1` | **Edge softness** (fraction of half-size). Larger makes a smoother fade at the box boundary instead of a sudden cutoff |
 | `falloff` | `1.5` | `0.1 – 8` | **Fade steepness**. Larger drops off sharply outside the edge; smaller tapers gently |
 | `spread` | `0.0` | `-8 – 8` | **Expand outward or shrink inward**. Positive extends a soft outer tail past the box walls; negative fades inward from the walls (`-1` = zero at the walls, strongest at the centre) |
 | `gust` | `0.0` | `0 – 2` | **Local wave amplitude**. `0` = steady; `0.6 – 1.2` sends springy rolling waves along the box's wind direction (see the wheat wave clip above). *Requires non-zero `windStrength`* |
 | `gustFreq` | `1.0` | `0.1 – 5` | **Local wave speed & spacing**. `1.0` is smooth and natural; lower = slower, higher = faster |
+| `exitFade` | `0.5` | `0 – 3` | **Recovery buffer after leaving the box (seconds)**. When the box moves away, shrinks, or is disabled, grass behind it settles smoothly over this duration instead of snapping upright (grass ahead is never disturbed early); set `0` to disable dynamic wake & fade-out |
+| `exitRebound` | `0.0` | `0 – 1` | **Damped spring rebound on recovery**. `0` = off (smooth monotonic return); `0.3 – 0.6` adds a gentle inertial sway past upright before settling. *Wind region only; requires `exitFade > 0`* |
 | **Size** | — | Transform Scale | **Controlled by Form Transform → Scale**, not a parameter. Scale `1/1/1` = `6×6×6` blocks; scale `5/1/5` = a `30×6×30` field box |
 
 *Tip*: Regions and spheres mix freely (up to **4 regions** + **8 spheres** simultaneously).
@@ -157,17 +159,17 @@ Great for **wind tunnels, fans, canyon drafts, or local wheat waves** — everyt
 
 > Core formulas only — full technical notes live in [`docs/DEVNOTES.md`](docs/DEVNOTES.md) (Chinese).
 
-### 1. Global wind & additive displacement
+### 1. Unified net wind field & displacement
 ```glsl
-// Polar wind + horizontal SLERP for replace regions (atan arc, never stalls at 180°)
-raw    = vec3(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)) * strength
-raw    = GrassWaveWind(raw)
+// Polar global wind (with global gust) -> true replace regions (horizontal atan SLERP; 0 = shelter) -> additive regions
+rawGlobal = vec3(-sin(yaw)*cos(pitch), sin(pitch), cos(yaw)*cos(pitch)) * strength
+netWind   = GrassWaveWind(rawGlobal * gustGlobal) + fRgAdd
 
-// Comb vanilla sway (cross ×0.35) + global lean + region push + sphere push
-combed = D * dot(sway, D) + P * (dot(sway, P) * 0.35)
-lean   = hdir * 0.5 * |raw| * gust
-worldPos.xz += (combed + lean + fRg.xz * 0.5 + push.xz) * heightWeight
-worldPos.y  += -(|lean| + |fRg.xz * 0.5| + |push.xz|) * 0.10 + lift
+// Comb pure vanilla sway ONCE along netWind (cross ×0.35); single dip from net horizontal push
+combed      = D * dot(sway, D) + P * (dot(sway, P) * 0.35)
+totalPushXZ = netWind.xz * 0.50 * heightWeight + pushSphere.xz
+worldPos.xz += combed + totalPushXZ
+worldPos.y  += -length(totalPushXZ) * 0.10 + netWind.y * 0.25 * heightWeight
 // heightWeight: 0 → 1 single-block, 1 → 2 upper tall plant; root Y = floor(y - 0.5)
 ```
 
@@ -190,16 +192,18 @@ dd   = |p - c| / R - 1.0,   L = clamp(spd * 0.35 / R, shell, 1.0),   u = |dd| / 
 f    = Σ (d / |d|) * strength * pow(exp(-3*u) * max(0, 1 - u*u), falloff)
 amp  = 1.6 * mag / (1.6 + mag),   mag = 0.5 * |f|
 
-// Wind region (view-matrix inversion E = V⁻¹·M; skips quat cross when unrotated; uncapped linear add)
+// Wind region (view-matrix inversion E = V⁻¹·M; smooth S-curve edge + directional wake + optional rebound; uncapped linear add)
 l      = (rot.w < 0.99999) ? conj(rot)·(p - c) : (p - c),   q = l / h
 ddRaw  = box ? (max(|qx|, |qy|, |qz|) - 1) : (length(q) - 1)
 W      = shell + max(spread / min(h), 0)
 maskIn = (fill && k < 0) ? (ddRaw < 0 ? smoothstep(0, min(1, -k), -ddRaw) : 0) : 1
-prof   = pow(exp(-3*u) * max(0, 1 - u*u), falloff) * maskIn
-fadd  += dv * gust * prof
+prof   = pow(1 - smoothstep(0, 1, clamp(|dd| / W, 0, 1)), falloff) * maskIn
+// Directional wake (s ∈ [0, 1] traced behind motion, always 0 ahead; critically damped if rebound=0, underdamped if >0)
+wake   = prof(q + s*w) * exp(-2.4*s) * (1 - s²)² * (rebound == 0 ? (1 + 2.4*s) : (cos(om*s) + 2.4/om*sin(om*s)))
+fadd  += dv * gust * profPush
 ```
 
-* **38 packed `vec4` uniforms**: 8 spheres (17) + 4 regions (21) uploaded per frame, with a 0.25 s fade-out when playback stops.
+* **42 packed `vec4` uniforms**: 8 spheres (17) + 4 regions (25) uploaded per frame, with per-region `exitFade` fade-out on disable and a 0.25 s global fade-out when playback stops.
 * **Per-vertex cache & early-out**: `GrassWavePrepareRegion / PrepareWind` runs once per foliage vertex (Complementary skips water/lava); zero wind exits immediately.
 * **Seam & off-screen safety**: always samples pre-displacement coords; tall plants share root `floor(y - 0.5)`; off-screen > 0.5 s falls back to `FilmMatrices`.
 
@@ -214,7 +218,7 @@ You need **JDK 17** plus local BBS / Iris jars (not distributed with the repo): 
 gradlew remapJar
 ```
 
-The artifact lands in `build/libs/grasswave-1.1.2.jar`; drop it into `mods/`.
+The artifact lands in `build/libs/grasswave-1.1.4.jar`; drop it into `mods/`.
 
 Environment: **Minecraft 1.20.1 · Fabric · BBS 2.7 · Iris 1.7.6**
 

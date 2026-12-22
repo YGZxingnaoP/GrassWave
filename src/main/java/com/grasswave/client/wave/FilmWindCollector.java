@@ -28,22 +28,74 @@ import java.util.WeakHashMap;
 public final class FilmWindCollector {
     private static final FormWorldCache.Entry FALLBACK = new FormWorldCache.Entry();
     private static final Vector3f TEMP_DIR = new Vector3f();
+    private static final Vector3f TEMP_WAKE = new Vector3f();
+    private static final float MAX_WAKE_BLOCKS = 24.0F;
+    private static final double TELEPORT_DIST = 16.0;
+    private static final double TELEPORT_SPEED = 80.0;
+
+    private static final Map<BaseFilmController, FilmClock> CLOCKS = new WeakHashMap<>();
 
     private FilmWindCollector() {}
 
     public static void onFilmRender(BaseFilmController controller, WorldRenderContext context) {
         Vec3d camera = context.camera().getPos();
+        float delta = context.tickDelta();
+        Step step = advanceClock(controller, delta);
 
         WaveRegistry.beginFrame(camera.x, camera.y, camera.z);
         RegionRegistry.beginFrame(camera.x, camera.y, camera.z);
 
-        collect(controller, context.tickDelta(), camera.x, camera.y, camera.z);
+        collect(controller, delta, camera.x, camera.y, camera.z, step.dt, step.reset);
 
         WaveRegistry.endFrame(GrassWaveSettings.maxSpheres());
-        RegionRegistry.endFrame();
+        RegionRegistry.endFrame(step.dt, step.reset);
     }
 
-    private static void collect(BaseFilmController controller, float delta, double camX, double camY, double camZ) {
+    private static Step advanceClock(BaseFilmController controller, float delta) {
+        long now = System.nanoTime();
+        double filmSec = (controller.getTick() + delta) / 20.0;
+        FilmClock clock = CLOCKS.get(controller);
+
+        if (clock == null) {
+            clock = new FilmClock();
+            clock.filmSec = filmSec;
+            clock.wallNs = now;
+            CLOCKS.put(controller, clock);
+
+            return new Step(0.0, true);
+        }
+
+        double dt = 0.0;
+        boolean reset = false;
+
+        if (!controller.paused) {
+            double df = filmSec - clock.filmSec;
+
+            if (df < -1.0E-4 || df >= 0.5) {
+                reset = true;
+            } else if (df > 1.0E-4) {
+                dt = df;
+            }
+        } else {
+            if (Math.abs(filmSec - clock.filmSec) >= 0.5) {
+                reset = true;
+            } else {
+                double wallDt = (now - clock.wallNs) / 1e9;
+
+                if (wallDt > 1.0E-4 && wallDt < 0.25) {
+                    dt = wallDt;
+                }
+            }
+        }
+
+        clock.filmSec = filmSec;
+        clock.wallNs = now;
+
+        return new Step(dt, reset);
+    }
+
+    private static void collect(BaseFilmController controller, float delta, double camX, double camY, double camZ,
+                                double dt, boolean resetFade) {
         Map<String, IEntity> entities = controller.getEntities();
 
         if (entities == null || entities.isEmpty()) {
@@ -72,7 +124,7 @@ public final class FilmWindCollector {
             if (form instanceof WindSphereForm) {
                 submitSphere(entity, (WindSphereForm) form, worldPose);
             } else {
-                submitRegion(entity, (WindRegionForm) form, worldPose);
+                submitRegion(entity, (WindRegionForm) form, worldPose, dt, resetFade);
             }
         }
     }
@@ -99,9 +151,18 @@ public final class FilmWindCollector {
                             sphere.falloff.get(), sphere.shell.get(), speed);
     }
 
-    private static void submitRegion(IEntity entity, WindRegionForm region, FormWorldCache.Entry pose) {
+    private static void submitRegion(IEntity entity, WindRegionForm region, FormWorldCache.Entry pose,
+                                     double dt, boolean resetFade) {
         int flags = (region.box.get() ? 1 : 0) | (region.fill.get() ? 2 : 0) | (region.replace.get() ? 4 : 0);
         float base = WindRegionForm.BASE_HALF;
+        float targetHx = Math.max(base * pose.sx, 1.0E-3F);
+        float targetHy = Math.max(base * pose.sy, 1.0E-3F);
+        float targetHz = Math.max(base * pose.sz, 1.0E-3F);
+        float exitFade = Math.max(region.exitFade.get(), 0.0F);
+        float exitRebound = Math.max(0.0F, Math.min(1.0F, region.exitRebound.get()));
+
+        RegionProbe probe = updateRegionProbe(entity, pose.x, pose.y, pose.z, targetHx, targetHy, targetHz,
+                                              exitFade, dt, resetFade);
 
         Quaternionf rot = pose.rot;
         Vector3f dir = region.windVector(TEMP_DIR);
@@ -111,18 +172,150 @@ public final class FilmWindCollector {
             rot.transform(dir);
         }
 
+        float wx = 0.0F;
+        float wy = 0.0F;
+        float wz = 0.0F;
+
+        if (exitFade > 1.0E-4F) {
+            TEMP_WAKE.set(probe.vx * exitFade, probe.vy * exitFade, probe.vz * exitFade);
+
+            float wakeLen = TEMP_WAKE.length();
+
+            if (wakeLen > 1.0E-3F) {
+                if (wakeLen > MAX_WAKE_BLOCKS) {
+                    TEMP_WAKE.mul(MAX_WAKE_BLOCKS / wakeLen);
+                }
+
+                rot.transformInverse(TEMP_WAKE);
+                wx = TEMP_WAKE.x / probe.envHx;
+                wy = TEMP_WAKE.y / probe.envHy;
+                wz = TEMP_WAKE.z / probe.envHz;
+            }
+        }
+
         RegionRegistry.submit(entity, pose.x, pose.y, pose.z,
-                              base * pose.sx, base * pose.sy, base * pose.sz,
+                              probe.envHx, probe.envHy, probe.envHz,
                               dir.x, dir.y, dir.z,
                               rot.x, rot.y, rot.z, rot.w,
                               region.falloff.get(), region.shell.get(), region.spread.get(), flags,
-                              region.gust.get(), region.gustFreq.get());
+                              region.gust.get(), region.gustFreq.get(),
+                              wx, wy, wz, exitFade, exitRebound);
     }
 
     private static boolean isActive(BaseFilmController controller, String replayId) {
         Replay replay = controller.film.replays.getById(replayId);
 
         return replay == null || replay.enabled == null || Boolean.TRUE.equals(replay.enabled.get());
+    }
+
+    /* ── 风箱运动速度 + 缩容包络（WeakHashMap 避免旧胶片实体滞留） ── */
+
+    private static final Map<Object, RegionProbe> REGION_PROBES = new WeakHashMap<>();
+
+    private static RegionProbe updateRegionProbe(Object key, double x, double y, double z,
+                                                 float hx, float hy, float hz,
+                                                 float exitFade, double dt, boolean resetFade) {
+        RegionProbe p = REGION_PROBES.get(key);
+
+        if (p == null) {
+            p = new RegionProbe();
+            p.snap(x, y, z, hx, hy, hz);
+            REGION_PROBES.put(key, p);
+
+            return p;
+        }
+
+        if (resetFade) {
+            p.snap(x, y, z, hx, hy, hz);
+
+            return p;
+        }
+
+        if (dt > 1.0E-4) {
+            double dx = x - p.x;
+            double dy = y - p.y;
+            double dz = z - p.z;
+            double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+            if (dist > TELEPORT_DIST || dist / dt > TELEPORT_SPEED) {
+                p.snap(x, y, z, hx, hy, hz);
+
+                return p;
+            }
+
+            float rawVx = (float) (dx / dt);
+            float rawVy = (float) (dy / dt);
+            float rawVz = (float) (dz / dt);
+            float rawSpd2 = rawVx * rawVx + rawVy * rawVy + rawVz * rawVz;
+            float curSpd2 = p.vx * p.vx + p.vy * p.vy + p.vz * p.vz;
+            double tau = rawSpd2 >= curSpd2 ? 0.08 : Math.max(0.08, exitFade * 0.4);
+            float alpha = (float) Math.min(1.0, 1.0 - Math.exp(-dt / tau));
+
+            p.vx += (rawVx - p.vx) * alpha;
+            p.vy += (rawVy - p.vy) * alpha;
+            p.vz += (rawVz - p.vz) * alpha;
+
+            if (p.vx * p.vx + p.vy * p.vy + p.vz * p.vz < 1.0E-6F) {
+                p.vx = 0.0F;
+                p.vy = 0.0F;
+                p.vz = 0.0F;
+            }
+
+            if (exitFade <= 1.0E-4F) {
+                p.envHx = hx;
+                p.envHy = hy;
+                p.envHz = hz;
+            } else {
+                float shrink = (float) Math.min(1.0, 1.0 - Math.exp(-dt * 3.0 / exitFade));
+
+                p.envHx = hx >= p.envHx ? hx : p.envHx + (hx - p.envHx) * shrink;
+                p.envHy = hy >= p.envHy ? hy : p.envHy + (hy - p.envHy) * shrink;
+                p.envHz = hz >= p.envHz ? hz : p.envHz + (hz - p.envHz) * shrink;
+            }
+
+            p.x = x;
+            p.y = y;
+            p.z = z;
+        } else if (exitFade <= 1.0E-4F) {
+            p.envHx = hx;
+            p.envHy = hy;
+            p.envHz = hz;
+        }
+
+        return p;
+    }
+
+    private static final class FilmClock {
+        double filmSec;
+        long wallNs;
+    }
+
+    private static final class Step {
+        final double dt;
+        final boolean reset;
+
+        Step(double dt, boolean reset) {
+            this.dt = dt;
+            this.reset = reset;
+        }
+    }
+
+    private static final class RegionProbe {
+        double x, y, z;
+        float vx, vy, vz;
+        float envHx, envHy, envHz;
+
+        void snap(double x, double y, double z, float hx, float hy, float hz) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.vx = 0.0F;
+            this.vy = 0.0F;
+            this.vz = 0.0F;
+            this.envHx = hx;
+            this.envHy = hy;
+            this.envHz = hz;
+        }
     }
 
     /* ── 波前速度（标量）：帧差 + 0.15s EMA，WeakHashMap 避免旧胶片实体滞留 ── */

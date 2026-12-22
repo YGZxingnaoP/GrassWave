@@ -22,6 +22,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
     public UITrackpad spread;
     public UITrackpad gust;
     public UITrackpad gustFreq;
+    public UITrackpad exitFade;
+    public UITrackpad exitRebound;
 
     public UIWindRegionFormPanel(UIForm<WindRegionForm> editor) {
         super(editor);
@@ -34,6 +36,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
         this.spread = UIValues.trackpad(() -> this.form.spread).limit(-8.0, 8.0);
         this.gust = UIValues.trackpad(() -> this.form.gust).limit(0.0, 2.0);
         this.gustFreq = UIValues.trackpad(() -> this.form.gustFreq).limit(0.1, 5.0);
+        this.exitFade = UIValues.trackpad(() -> this.form.exitFade).limit(0.0, 3.0);
+        this.exitRebound = UIValues.trackpad(() -> this.form.exitRebound).limit(0.0, 1.0);
 
         this.options.add(
             UI.labelRow(IKey.constant("形状"), UIValues.toggle(IKey.constant("方状"), () -> this.form.box)),
@@ -48,6 +52,8 @@ public class UIWindRegionFormPanel extends UIFormPanel<WindRegionForm> {
             UI.labelRow(IKey.constant("扩散"), this.spread),
             UI.labelRow(IKey.constant("阵风幅度"), this.gust),
             UI.labelRow(IKey.constant("阵风频率"), this.gustFreq),
+            UI.labelRow(IKey.constant("离箱渐退"), this.exitFade),
+            UI.labelRow(IKey.constant("离箱回弹"), this.exitRebound),
             UI.row(
                 this.presetButton("+X", -90.0F, 0.0F),
                 this.presetButton("-X", 90.0F, 0.0F),
